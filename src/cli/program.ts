@@ -20,6 +20,11 @@ import { registerMcp } from "./commands/mcp.js";
 import { registerResults } from "./commands/results.js";
 import { registerSnapshot } from "./commands/snapshot.js";
 import { registerAi } from "./commands/ai.js";
+import { registerQuarantine } from "./commands/quarantine.js";
+import { registerInstallMcp } from "./commands/installMcp.js";
+import { registerMetrics } from "./commands/metrics.js";
+import { registerSkills } from "./commands/skills.js";
+import { registerMemory } from "./commands/memory.js";
 
 export const VERSION = "0.2.0";
 
@@ -76,16 +81,21 @@ export function createProgram(): Command {
 
   // AI capabilities
   registerAi(program);
+  registerMemory(program);
 
   // Results and artifacts
   registerRuns(program);
+  registerQuarantine(program);
   registerResults(program);
+  registerMetrics(program);
   registerReport(program);
   registerSnapshot(program);
 
   // Platform and integrations
   registerCloud(program);
   registerMcp(program);
+  registerInstallMcp(program);
+  registerSkills(program);
 
   // Make global flags available to every command through one shared module.
   program.hook("preAction", () => {

@@ -28,18 +28,26 @@ After installation, replace `node dist/index.js` with `fhraqa`.
 | Browser | `browser install [engine]`, `browser list`, `browser doctor` |
 | AI | `ai generate`, `ai select`, `ai analyze`, `ai repair`, `ai explore`, `explore` |
 | Results | `results`, `results upload`, `results merge`, `results check`, `results view`, `runs list/show/cancel/delete`, `report <run-id>` |
+| Quality gates | `quarantine [list]`, `quarantine add/remove`, `memory [list/show/accept/reject/forget/outcome]` |
 | Snapshots | `snapshot [--output]` |
-| Platform | `cloud status`, `cloud sync`, `cloud connect`, `mcp` |
+| Platform | `cloud status`, `cloud sync`, `cloud connect`, `mcp`, `install-mcp` |
 
 Global flags: `-c, --config <path>`, `-y, --yes`, `-v, --verbose`, `-q, --quiet`. Most commands support `--json`. `--headed` shows the browser on `explore`/`test run`.
 
 Execution flags worth knowing on `test run`:
 
 - `--dry-run` prints what would run without launching a browser (`--json` supported).
+- `--parallel <n|auto>` runs tests concurrently, each in its own browser session (defaults to `execution.parallel`; `auto` sizes from the CPU count).
+- `--env <name>` applies a configured environment (base URL + variables) before test definitions are parsed.
+- `--from-snapshot <dir>` replays a snapshot created by `fhraqa snapshot` using its frozen config and definitions.
 - `--shard-index <n> --shard-count <n>` split a suite deterministically across CI machines.
 - `--changed [base]` runs only tests related to the git diff (see `fhraqa ai select`).
+- `--slow-mo <ms>` delays browser steps; `--run-group-id <uuid>` groups separate invocations.
+- `--skip-quarantined` / `--only-quarantined` control quarantined tests; by default they run but do not gate the exit code.
 - `--start "<command>"` boots the app first; `--wait-on <url>` waits for it; both are cleaned up afterwards.
 - `--retries`, `--headed`, `--engine`, `--base-url`, `--label`, `--tag`, `--suite`.
+
+Each run also writes a live `<run-id>.progress.json` next to its record so CI or an editor can poll step progress while the run executes.
 
 `fhraqa results check` is a CI gate that exits non-zero when any run is not clean (failed, cancelled, or passed only after recovery); `--allow-recovered` relaxes the recovery rule. `fhraqa results view` serves a local read-only viewer. `fhraqa report <run-id> --format junit` exports JUnit XML for CI dashboards.
 
@@ -207,6 +215,13 @@ assertions:
 ```
 
 `fhraqa lint` validates definitions (unknown actions, duplicate ids, unresolved env vars, literal secrets, module cycles); `fhraqa check` validates config, definitions and project setup without launching a browser.
+
+Additional step and assertion capabilities:
+
+- **Soft assertions** (`soft: true`): the failure is recorded but later steps still run; the test fails at completion.
+- **Network mocking**: `action: mock` with a URL glob and a JSON spec (`status`, `body`, `headers`, `contentType`, `method`), undone with `action: unmock`.
+- **Files**: `action: upload` (target input `#file`, value path(s)) and `action: download` (trigger target, destination value).
+- **Auth state**: `action: saveAuth` / `action: loadAuth` with a storage-state path. Loading restores cookies and localStorage; sessions kept in sessionStorage or IndexedDB cannot be restored.
 
 ## Runs, artifacts and reports
 

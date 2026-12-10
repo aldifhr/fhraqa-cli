@@ -29,6 +29,8 @@ export interface AssertionStep extends BaseStep {
   assertion?: "urlContains" | "urlNotContains" | "urlEquals" | "textVisible" | "textNotVisible" | "elementVisible" | "elementHidden" | "elementExists" | "titleContains" | "custom";
   target?: string;
   expected?: string;
+  /** Soft assertions record the failure but let later steps run; the test still fails at the end. */
+  soft?: boolean;
 }
 
 export interface WaitStep extends BaseStep {

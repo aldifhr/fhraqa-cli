@@ -50,6 +50,7 @@ export const definitionAssertionSchema = z.object({
   element: elementSpecSchema.optional(),
   description: z.string().optional(),
   optional: z.boolean().optional(),
+  soft: z.boolean().optional(),
 });
 
 export const definitionSchema = z.object({
@@ -267,10 +268,10 @@ function renderAssertion(assertion: DefinitionAssertion): string {
   const expected = assertion.expected ?? "";
   switch (assertion.type as string) {
     case "url":
-    case "urlNotContains":
-      return `URL does not contain "${expected ?? ""}"`;
     case "urlContains":
       return `URL contains "${expected}"`;
+    case "urlNotContains":
+      return `URL does not contain "${expected}"`;
     case "urlEquals":
       return `URL equals "${expected}"`;
     case "visible":
@@ -317,6 +318,8 @@ export function toScenario(definition: TestDefinition, path?: string): TestScena
       ...(step.optional !== undefined ? { optional: step.optional } : {}),
       metadata: {
         ...(step.timeout !== undefined ? { timeout: step.timeout } : {}),
+        ...(step.amount !== undefined ? { amount: step.amount } : {}),
+        ...(step.direction !== undefined ? { direction: step.direction } : {}),
         ...(step.element !== undefined ? { element: step.element } : {}),
         ...(step.note !== undefined ? { note: step.note } : {}),
         ...(authored.instruction !== undefined ? { instruction: authored.instruction } : {}),
@@ -337,6 +340,7 @@ export function toScenario(definition: TestDefinition, path?: string): TestScena
           : {}),
       ...(assertion.expected !== undefined ? { expected: assertion.expected } : {}),
       ...(assertion.optional !== undefined ? { optional: assertion.optional } : {}),
+      ...(assertion.soft !== undefined ? { soft: assertion.soft } : {}),
       metadata: {
         ...(assertion.description !== undefined ? { description: assertion.description } : {}),
         ...(assertion.value !== undefined ? { value: assertion.value } : {}),

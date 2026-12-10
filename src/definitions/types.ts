@@ -42,6 +42,8 @@ export interface DefinitionAssertion {
   element?: ElementSpec;
   description?: string;
   optional?: boolean;
+  /** Record the failure but keep running; the test still fails at the end. */
+  soft?: boolean;
 }
 
 export interface TestDefinition {

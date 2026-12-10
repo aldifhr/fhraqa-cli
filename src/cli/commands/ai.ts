@@ -9,6 +9,7 @@ import { ensureDir, listFiles, readJson, readText, writeJson } from "../../utils
 import { nowIso } from "../../utils/id.js";
 import { banner, bullet, header, hint, keyValue, printJson, section, statusLabel, stepLine, table } from "../ui.js";
 import { buildRuntime, resolveRun, type Runtime } from "../context.js";
+import { HeuristicPlanner } from "../../ai/planner.js";
 import { selectChangedSources } from "../../ai/selection.js";
 import { exploreCommand, type ExploreOptions } from "./explore.js";
 
@@ -218,6 +219,8 @@ export async function aiGenerateCommand(options: {
   output?: string;
   suite?: string;
   json?: boolean;
+  promptOnly?: boolean;
+  fromResponse?: string;
 }): Promise<void> {
   const runtime = await buildRuntime({ json: options.json });
   const task = options.task?.trim();
@@ -227,12 +230,48 @@ export async function aiGenerateCommand(options: {
       hint: "Example: fhraqa ai generate --task 'verify sign in with valid credentials'",
     });
   }
-
-  const planned = await runtime.ai.planner.plan({
+  const plannerRequest = {
     task,
     context: { baseUrl: runtime.config.project.baseUrl },
     maxSteps: runtime.config.ai.maxSteps,
-  });
+  };
+
+  if (options.promptOnly) {
+    const planner = runtime.ai.planner;
+    const request =
+      planner instanceof HeuristicPlanner ? planner.buildCompletionRequest(plannerRequest) : null;
+    if (!request) {
+      throw new FhraqaError("The configured planner cannot render a prompt.", { code: "AI_PROMPT_UNAVAILABLE" });
+    }
+    if (options.json) {
+      printJson({ system: request.system, prompt: request.prompt, jsonSchema: request.jsonSchema });
+    } else {
+      console.log(`# System\n${request.system}\n\n# User\n${request.prompt}`);
+      hint("Send this to any model, then run: fhraqa ai generate --from-response <file> --task \"...\"");
+    }
+    return;
+  }
+
+  let planned: TestScenario;
+  if (options.fromResponse) {
+    const path = isAbsolute(options.fromResponse)
+      ? options.fromResponse
+      : join(runtime.paths.root, options.fromResponse);
+    const response = readJson<unknown>(path);
+    if (response === null) {
+      throw new FhraqaError(`Could not read a JSON response from ${path}.`, {
+        code: "NOT_FOUND",
+        hint: "Save the model's JSON reply (goal, name, tags, steps) to a file first.",
+      });
+    }
+    planned =
+      runtime.ai.planner instanceof HeuristicPlanner
+        ? runtime.ai.planner.fromModelOutput(response, task, runtime.config.ai.maxSteps)
+        : await runtime.ai.planner.plan(plannerRequest);
+    if (!options.json) hint(`Normalized the model response from ${path}.`);
+  } else {
+    planned = await runtime.ai.planner.plan(plannerRequest);
+  }
   const tags = [
     ...new Set([...planned.tags, ...(options.suite ? [options.suite, `suite:${options.suite}`] : [])]),
   ];
@@ -610,6 +649,8 @@ export function registerAi(program: Command): void {
     .option("--task <task>", "what the scenario should verify")
     .option("-o, --output <path>", "where to write the scenario JSON")
     .option("--suite <name>", "tag the scenario with this suite")
+    .option("--prompt-only", "print the planner prompt instead of calling a model")
+    .option("--from-response <file>", "normalize a JSON reply produced by any model")
     .option("--json", "machine-readable output")
     .action(aiGenerateCommand);
 

@@ -11,7 +11,14 @@ import {
   titleCase,
 } from "./localProvider.js";
 import type { PageSnapshot } from "../browser/types.js";
-import type { AIProvider, PlannerRequest, TestPlanner, TestScenario, TestStep } from "./types.js";
+import type {
+  AICompletionRequest,
+  AIProvider,
+  PlannerRequest,
+  TestPlanner,
+  TestScenario,
+  TestStep,
+} from "./types.js";
 
 const STEP_KINDS = new Set(["action", "assertion", "wait", "note"]);
 const ASSERTION_TYPES = new Set([
@@ -149,11 +156,12 @@ export class HeuristicPlanner implements TestPlanner {
     this.provider = provider;
   }
 
-  async plan(request: PlannerRequest): Promise<TestScenario> {
+  /** The exact request sent to the model; also used by `ai generate --prompt-only`. */
+  buildCompletionRequest(request: PlannerRequest): AICompletionRequest {
     const baseUrl = request.context?.baseUrl;
     const maxSteps = Math.min(Math.max(request.maxSteps ?? 20, 1), 20);
     const hints: string[] = request.context?.hints ?? [];
-    const completionRequest = {
+    return {
       task: "plan",
       system:
         "You are a QA test planner. Convert the user's natural-language task into a JSON test scenario. " +
@@ -177,21 +185,20 @@ export class HeuristicPlanner implements TestPlanner {
         snapshotSummary: snapshotSummary(request.context?.snapshot),
       },
     };
+  }
 
-    let output: unknown;
-    try {
-      output = await this.provider.completeJson<unknown>(completionRequest);
-    } catch {
-      // A remote provider may be configured but unreachable; stay offline-capable.
-      output = await new LocalAIProvider(this.provider.model).completeJson<unknown>(completionRequest);
-    }
-
+  /**
+   * Normalize raw model output into a validated scenario. Exposed so
+   * `ai generate --from-response` can accept a reply produced elsewhere.
+   */
+  fromModelOutput(output: unknown, task: string, maxSteps = 20): TestScenario {
     const record = asRecord(output) ?? {};
-    const goal = asString(record.goal) || request.task;
+    const goal = asString(record.goal) || task;
     const createdAt = asString(record.createdAt) || nowIso();
     const tags = [...new Set(asArray(record.tags).map((tag) => asString(tag)).filter(Boolean))];
     const rawSteps = record.steps !== undefined ? record.steps : fallbackSteps(goal);
     const metadata = asRecord(record.metadata);
+    const limit = Math.min(Math.max(maxSteps, 1), 20);
 
     return {
       id: asString(record.id) || newId("scenario"),
@@ -199,10 +206,22 @@ export class HeuristicPlanner implements TestPlanner {
       description: asString(record.description) || `Generated from the natural-language task: ${goal}`,
       goal,
       tags,
-      steps: normalizeSteps(rawSteps, goal, maxSteps),
+      steps: normalizeSteps(rawSteps, goal, limit),
       source: "natural-language",
       createdAt,
       ...(metadata ? { metadata } : {}),
     };
+  }
+
+  async plan(request: PlannerRequest): Promise<TestScenario> {
+    const completionRequest = this.buildCompletionRequest(request);
+    let output: unknown;
+    try {
+      output = await this.provider.completeJson<unknown>(completionRequest);
+    } catch {
+      // A remote provider may be configured but unreachable; stay offline-capable.
+      output = await new LocalAIProvider(this.provider.model).completeJson<unknown>(completionRequest);
+    }
+    return this.fromModelOutput(output, request.task, request.maxSteps);
   }
 }

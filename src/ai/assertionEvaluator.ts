@@ -70,10 +70,12 @@ function snippetAround(text: string, needle: string): string {
 export class SnapshotAssertionEvaluator implements AssertionEvaluator {
   async evaluate(_page: BrowserPage, step: AssertionStep, snapshot: PageSnapshot): Promise<AssertionOutcome> {
     const details = step as unknown as { assertion?: unknown; target?: unknown; expected?: unknown };
-    const requested = asString(details.assertion).toLowerCase();
+    // Keep the authored case: assertion names are camelCase (urlContains).
+    const requested = asString(details.assertion);
     const assertion = ASSERTION_TYPES.has(requested) ? requested : inferAssertionType(step.instruction);
     const query = asString(details.target) || expectedFrom(step.instruction);
-    const expected = asString(details.expected) || expectedFrom(step.instruction);
+    // An explicitly authored value (even "") wins over text inferred from the instruction.
+    const expected = details.expected !== undefined ? asString(details.expected) : expectedFrom(step.instruction);
     const text = bodyText(snapshot);
     const needle = expected.toLowerCase();
     const elements = matchingElements(snapshot, query || expected);

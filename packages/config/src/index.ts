@@ -44,6 +44,8 @@ export const executionConfigSchema = z
     video: z.boolean().default(false),
     trace: z.boolean().default(false),
     stopOnFirstFailure: z.boolean().default(false),
+    /** Allow `evaluate` steps to run arbitrary JavaScript in the page. */
+    allowEvaluate: z.boolean().default(false),
   })
   .default({});
 

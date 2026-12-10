@@ -25,6 +25,53 @@ const ALLOWED_ACTIONS = new Set([
   "screenshot",
   "wait",
   "evaluate",
+  "upload",
+  "download",
+  "mock",
+  "unmock",
+  "saveAuth",
+  "loadAuth",
+  "goBack",
+  "goForward",
+  "refresh",
+  "cookie",
+  "header",
+  "localStorage",
+  "dialog",
+  "waitForUrl",
+  "checkPageContains",
+  "checkPageDoesNotContain",
+  "rightClick",
+  "focus",
+  "blur",
+  "keyDown",
+  "keyUp",
+]);
+
+/** Actions that operate on plain strings (URLs, paths, JSON) rather than elements. */
+const NON_ELEMENT_ACTIONS = new Set([
+  "navigate",
+  "wait",
+  "screenshot",
+  "evaluate",
+  "scroll",
+  "mock",
+  "unmock",
+  "saveAuth",
+  "loadAuth",
+  "goBack",
+  "goForward",
+  "refresh",
+  "cookie",
+  "header",
+  "localStorage",
+  "dialog",
+  "waitForUrl",
+  "checkPageContains",
+  "checkPageDoesNotContain",
+  "blur",
+  "keyDown",
+  "keyUp",
 ]);
 
 function snapshotSummary(snapshot: PageSnapshot): string {
@@ -62,15 +109,18 @@ export class HeuristicActionPlanner implements ActionPlanner {
   async plan(page: BrowserPage, step: TestStep, snapshot: PageSnapshot): Promise<ActionPlan> {
     const instruction = step.instruction;
     const details = step as unknown as { action?: unknown; target?: unknown; value?: unknown; key?: unknown; metadata?: unknown };
+    // Match case-insensitively but keep the canonical camelCase name
+    // (saveAuth, loadAuth) used by the browser runtime.
     const requested = asString(details.action).toLowerCase();
-    let action = ALLOWED_ACTIONS.has(requested) ? requested : inferActionName(instruction);
+    const canonical = [...ALLOWED_ACTIONS].find((name) => name.toLowerCase() === requested);
+    let action = canonical ?? inferActionName(instruction);
     const quoted = extractQuotedValue(instruction);
     const url = extractUrl(instruction);
     const metadata = asRecord(details.metadata) ?? {};
     const args: Record<string, unknown> = {};
 
     let resolution: Awaited<ReturnType<ElementResolver["resolve"]>> | undefined;
-    const needsElement = !["navigate", "wait", "screenshot", "evaluate", "scroll"].includes(action);
+    const needsElement = !NON_ELEMENT_ACTIONS.has(action);
     const staticTarget = asString(details.target);
     const targetIsSelector = staticTarget !== undefined && looksLikeSelector(staticTarget);
     if (needsElement && !targetIsSelector) {
@@ -93,7 +143,8 @@ export class HeuristicActionPlanner implements ActionPlanner {
       if (target) args.target = target;
     }
 
-    if (action === "fill" || action === "type" || action === "select") {
+    if (action === "fill" || action === "type" || action === "select" || action === "upload" ||
+        action === "download" || action === "mock" || action === "saveAuth" || action === "loadAuth") {
       const value = asString(details.value) || quoted || "";
       if (value) args.value = value;
     }
@@ -108,6 +159,7 @@ export class HeuristicActionPlanner implements ActionPlanner {
       const amount = instruction.match(/\b(\d+)\s*(?:px|pixels?)?\b/i)?.[1];
       if (amount) args.amount = Number(amount);
     }
+    if (action === "wait" && asNumber(metadata.amount, 0) > 0) args.amount = metadata.amount;
     if (asNumber(metadata.timeout, 0) > 0) args.timeout = metadata.timeout;
     if (metadata.force === true) args.force = true;
 

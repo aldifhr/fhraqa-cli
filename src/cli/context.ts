@@ -46,8 +46,9 @@ export async function buildRuntime(options: BuildRuntimeOptions = {}) {
   const browser = new BrowserManager();
   const apiKey = getApiKey(config);
   const provider = createConfiguredProvider(config, apiKey);
-  const ai = createAIRuntime(config, apiKey);
+  // Memory is created first so the AI runtime (and its explorer) can share it.
   const memory = new AIMemory(config.project.name, join(paths.localDir, "memory"));
+  const ai = createAIRuntime(config, apiKey, { memory });
   const agents = createAgentRuntime({ config, provider, memory });
   const sessions = new LocalSessionBridge(browser, { artifactsDir: paths.artifactsDir, config });
   const engine = createTestEngine({ config, paths, browser, ai });

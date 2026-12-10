@@ -55,6 +55,7 @@ export interface RunRecord {
   suite?: string;
   label?: string;
   baseUrl?: string;
+  runGroupId?: string;
   createdAt: string;
   updatedAt: string;
   finishedAt?: string;
@@ -90,6 +91,12 @@ export interface RunProgressEvent {
 
 export interface RunOptions {
   baseUrl?: string;
+  /** Number of tests executed concurrently (each gets its own browser session). */
+  parallel?: number;
+  /** Delay between browser steps, in milliseconds. */
+  slowMo?: number;
+  /** Correlates several CLI invocations into one logical run group. */
+  runGroupId?: string;
   retries?: number;
   retryDelay?: number;
   timeout?: number;
@@ -120,7 +127,7 @@ export interface RunStore {
   dir: string;
   save(run: RunRecord): Promise<void>;
   get(id: string): Promise<RunRecord | null>;
-  list(options?: { limit?: number; status?: RunStatus }): Promise<RunRecord[]>;
+  list(options?: { limit?: number; status?: RunStatus; runGroupId?: string }): Promise<RunRecord[]>;
   delete(id: string): Promise<boolean>;
   resolveId(prefix: string): Promise<string | null>;
 }

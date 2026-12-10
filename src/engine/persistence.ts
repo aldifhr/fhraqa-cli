@@ -14,6 +14,7 @@ interface IndexEntry {
   mode: RunRecord["mode"];
   suite?: string;
   label?: string;
+  runGroupId?: string;
   createdAt: string;
   updatedAt: string;
   finishedAt?: string;
@@ -57,6 +58,7 @@ function toEntry(run: RunRecord): IndexEntry {
     mode: run.mode,
     ...(run.suite ? { suite: run.suite } : {}),
     ...(run.label ? { label: run.label } : {}),
+    ...(run.runGroupId ? { runGroupId: run.runGroupId } : {}),
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     ...(run.finishedAt ? { finishedAt: run.finishedAt } : {}),
@@ -86,9 +88,12 @@ export class FileRunStore implements RunStore {
     return readJson<RunRecord>(join(this.dir, `${resolved}.json`));
   }
 
-  async list(options: { limit?: number; status?: RunStatus } = {}): Promise<RunRecord[]> {
+  async list(options: { limit?: number; status?: RunStatus; runGroupId?: string } = {}): Promise<RunRecord[]> {
     const entries = this.readEntries();
-    const filtered = options.status ? entries.filter((entry) => entry.status === options.status) : entries;
+    let filtered = options.status ? entries.filter((entry) => entry.status === options.status) : entries;
+    if (options.runGroupId) {
+      filtered = filtered.filter((entry) => entry.runGroupId === options.runGroupId);
+    }
     filtered.sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt) || b.updatedAt.localeCompare(a.updatedAt),
     );

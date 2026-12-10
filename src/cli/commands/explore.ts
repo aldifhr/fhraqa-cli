@@ -54,10 +54,41 @@ export async function exploreCommand(options: ExploreOptions): Promise<void> {
     runtime.paths.artifactsDir,
   );
 
+  // Live progress file so CI or an editor can watch an exploration.
+  const progressId = newId("explore");
+  const progressPath = join(runtime.paths.localDir, "explorations", `${progressId}.progress.json`);
+  const visited: string[] = [];
+  const writeProgress = (status: string, extra: Record<string, unknown> = {}): void => {
+    try {
+      writeJson(progressPath, {
+        id: progressId,
+        task: options.task,
+        url,
+        status,
+        updatedAt: nowIso(),
+        visited,
+        ...extra,
+      });
+    } catch {
+      // Progress reporting is best effort and never fails an exploration.
+    }
+  };
+  writeProgress("running");
+
   let stepIndex = 0;
   try {
     const result = await runtime.ai.explorer.explore(session, goal, (event) => {
       stepIndex += 1;
+      if (!visited.includes(event.pageUrl)) visited.push(event.pageUrl);
+      writeProgress("running", {
+        steps: stepIndex,
+        lastStep: {
+          index: event.index,
+          instruction: event.step.instruction,
+          success: event.result.success,
+          pageUrl: event.pageUrl,
+        },
+      });
       if (!options.json) {
         const description = event.step.instruction || `${event.step.kind} step`;
         stepLine(stepIndex, "passed", `${description} ${pc.gray(`→ ${event.pageUrl}`)}`);
@@ -68,6 +99,12 @@ export async function exploreCommand(options: ExploreOptions): Promise<void> {
     const output = resolveOutput(runtime, options.output);
     ensureDir(dirname(output));
     writeJson(output, result);
+    writeProgress("finished", {
+      explorationId: result.id,
+      coverage: result.coverage,
+      findings: result.findings.length,
+      output,
+    });
 
     if (options.saveScenario) {
       const scenario = {

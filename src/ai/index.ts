@@ -7,10 +7,15 @@ import { ScoringElementResolver } from "./elementResolver.js";
 import { ScoringLocatorRecovery } from "./locatorRecovery.js";
 import { HeuristicPlanner } from "./planner.js";
 import { createAIProvider } from "./provider.js";
+import type { AIMemory } from "./memory.js";
 import type { AIRuntime } from "./types.js";
 
 /** Wire the full AI runtime with the configured (or offline) provider. */
-export function createAIRuntime(config: FhraqaConfig, apiKey?: string): AIRuntime {
+export function createAIRuntime(
+  config: FhraqaConfig,
+  apiKey?: string,
+  options: { memory?: AIMemory } = {},
+): AIRuntime {
   const provider = createAIProvider(config, apiKey);
   const elementResolver = new ScoringElementResolver(provider);
 
@@ -22,7 +27,7 @@ export function createAIRuntime(config: FhraqaConfig, apiKey?: string): AIRuntim
     assertionEvaluator: new SnapshotAssertionEvaluator(),
     failureInvestigator: new HeuristicFailureInvestigator(provider),
     locatorRecovery: new ScoringLocatorRecovery(elementResolver),
-    explorer: new HeuristicExplorer({ aiProvider: provider, elementResolver }),
+    explorer: new HeuristicExplorer({ aiProvider: provider, elementResolver, memory: options.memory }),
   };
 }
 

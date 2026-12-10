@@ -15,8 +15,10 @@ import type {
   TestScenario,
   TestStep,
 } from "../ai/types.js";
+import { join } from "node:path";
 import type { RuntimeContext } from "../runtime/context.js";
 import { toErrorMessage } from "../utils/errors.js";
+import { writeJson } from "../utils/fs.js";
 import { elapsed, newId, nowIso, sleep } from "../utils/id.js";
 import { log, symbols } from "../utils/logger.js";
 import { evaluateSimpleAssertion, inferAssertion } from "./assertions.js";
@@ -37,6 +39,10 @@ import type {
 const ACTION_NAMES = new Set<ActionName>([
   "navigate", "click", "dblclick", "type", "fill", "select", "scroll", "hover",
   "press", "check", "uncheck", "screenshot", "wait", "evaluate",
+  "upload", "download", "mock", "unmock", "saveAuth", "loadAuth",
+  "goBack", "goForward", "refresh", "cookie", "header", "localStorage", "dialog",
+  "waitForUrl", "checkPageContains", "checkPageDoesNotContain", "rightClick",
+  "focus", "blur", "keyDown", "keyUp",
 ]);
 
 const SECRET_KEY = /(key|token|secret|password|credential|authorization)/i;
@@ -205,6 +211,7 @@ export class DefaultTestRunner implements TestRunner {
       ...(suite ? { suite } : {}),
       ...(options.label ? { label: options.label } : {}),
       ...(baseUrl ? { baseUrl } : {}),
+      ...(options.runGroupId ? { runGroupId: options.runGroupId } : {}),
       createdAt,
       updatedAt: createdAt,
       executions: [],
@@ -227,34 +234,93 @@ export class DefaultTestRunner implements TestRunner {
 
     try {
       await this.ctx.store.save(run);
+      this.writeProgress(run);
       this.progress(run, options, "run-start", `Run started with ${scenarios.length} test(s)`, {
         data: { mode, suite, total: scenarios.length },
       });
       log.info(`${symbols.run} ${suite ? `Suite ${suite}` : "Run"} started (${scenarios.length} test${scenarios.length === 1 ? "" : "s"})`);
 
-      for (const scenario of scenarios) {
-        if (combined.signal.aborted) break;
-        this.progress(run, options, "test-start", `Starting test: ${scenario.name}`, { testId: scenario.id });
-        log.debug(`Starting test ${scenario.name} (${scenario.id})`);
+      const parallel = Math.max(
+        1,
+        Math.min(
+          Math.floor(options.parallel ?? this.ctx.config.execution.parallel) || 1,
+          scenarios.length,
+        ),
+      );
 
-        const execution = await this.executeWithRetries(scenario, run, options, combined.signal);
-        run.executions.push(execution);
-        this.updateSummary(run);
-        run.updatedAt = nowIso();
-        if (combined.signal.aborted) run.status = "cancelled";
-        await this.ctx.store.save(run);
+      if (parallel <= 1) {
+        for (const scenario of scenarios) {
+          if (combined.signal.aborted) break;
+          this.progress(run, options, "test-start", `Starting test: ${scenario.name}`, { testId: scenario.id });
+          log.debug(`Starting test ${scenario.name} (${scenario.id})`);
 
-        this.progress(run, options, "test-end", `Test ${execution.status}: ${scenario.name}`, {
-          testId: execution.id,
-          data: { status: execution.status, attempts: execution.attempts },
-        });
-        log.info(
-          `  ${execution.status === "passed" ? symbols.pass : execution.status === "failed" ? symbols.fail : symbols.skip} ` +
-          `${scenario.name} (${execution.status}${execution.attempts > 1 ? `, ${execution.attempts} attempts` : ""})`,
-        );
+          const execution = await this.executeWithRetries(scenario, run, options, combined.signal);
+          run.executions.push(execution);
+          this.updateSummary(run);
+          run.updatedAt = nowIso();
+          if (combined.signal.aborted) run.status = "cancelled";
+          await this.ctx.store.save(run);
+      this.writeProgress(run);
 
-        if (combined.signal.aborted) break;
-        if (execution.status === "failed" && this.ctx.config.execution.stopOnFirstFailure) break;
+          this.progress(run, options, "test-end", `Test ${execution.status}: ${scenario.name}`, {
+            testId: execution.id,
+            data: { status: execution.status, attempts: execution.attempts },
+          });
+          log.info(
+            `  ${execution.status === "passed" ? symbols.pass : execution.status === "failed" ? symbols.fail : symbols.skip} ` +
+            `${scenario.name} (${execution.status}${execution.attempts > 1 ? `, ${execution.attempts} attempts` : ""})`,
+          );
+
+          if (combined.signal.aborted) break;
+          if (execution.status === "failed" && this.ctx.config.execution.stopOnFirstFailure) break;
+        }
+      } else {
+        // Bounded worker pool. Each test owns its browser session, so tests are
+        // isolated; run-record writes are serialized to avoid file races.
+        const executions: Array<TestExecution | undefined> = new Array(scenarios.length);
+        let nextIndex = 0;
+        let stop = false;
+        let saveChain: Promise<void> = Promise.resolve();
+        log.info(`${symbols.run} Running with ${parallel} parallel workers`);
+
+        const persist = (): Promise<void> => {
+          saveChain = saveChain
+            .then(() => this.ctx.store.save(run))
+            .then(() => this.writeProgress(run))
+            .catch((error: unknown) => log.debug(`Run save failed: ${toErrorMessage(error)}`));
+          return saveChain;
+        };
+
+        const worker = async (): Promise<void> => {
+          while (!combined.signal.aborted && !stop) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= scenarios.length) return;
+            const scenario = scenarios[index]!;
+            this.progress(run, options, "test-start", `Starting test: ${scenario.name}`, { testId: scenario.id });
+
+            const execution = await this.executeWithRetries(scenario, run, options, combined.signal);
+            executions[index] = execution;
+            run.executions = executions.filter((entry): entry is TestExecution => Boolean(entry));
+            this.updateSummary(run);
+            run.updatedAt = nowIso();
+            if (combined.signal.aborted) run.status = "cancelled";
+            await persist();
+
+            this.progress(run, options, "test-end", `Test ${execution.status}: ${scenario.name}`, {
+              testId: execution.id,
+              data: { status: execution.status, attempts: execution.attempts },
+            });
+            log.info(
+              `  ${execution.status === "passed" ? symbols.pass : execution.status === "failed" ? symbols.fail : symbols.skip} ` +
+              `${scenario.name} (${execution.status}${execution.attempts > 1 ? `, ${execution.attempts} attempts` : ""})`,
+            );
+            if (execution.status === "failed" && this.ctx.config.execution.stopOnFirstFailure) stop = true;
+          }
+        };
+
+        await Promise.all(Array.from({ length: parallel }, () => worker()));
+        await saveChain;
       }
 
       const finishedAt = nowIso();
@@ -267,6 +333,7 @@ export class DefaultTestRunner implements TestRunner {
           ? "failed"
           : "passed";
       await this.ctx.store.save(run);
+      this.writeProgress(run);
       this.progress(run, options, "run-end", `Run ${run.status}`, { data: { summary: run.summary } });
       log.info(`${run.status === "passed" ? symbols.pass : run.status === "failed" ? symbols.fail : symbols.skip} Run ${run.status}`);
       return run;
@@ -278,6 +345,7 @@ export class DefaultTestRunner implements TestRunner {
       this.updateSummary(run);
       try {
         await this.ctx.store.save(run);
+      this.writeProgress(run);
       } catch (saveError) {
         log.debug(`Failed to persist failed run: ${toErrorMessage(saveError)}`);
       }
@@ -385,7 +453,9 @@ export class DefaultTestRunner implements TestRunner {
         });
         log.debug(`  step ${index + 1}: ${stepExecution.status}`);
 
-        if (stepExecution.status === "failed" && !step.optional &&
+        // Soft assertions never stop the run; they fail the test at completion.
+        const softAssertion = step.kind === "assertion" && step.soft === true;
+        if (stepExecution.status === "failed" && !step.optional && !softAssertion &&
             this.ctx.config.execution.stopOnFirstFailure) {
           break;
         }
@@ -473,8 +543,15 @@ export class DefaultTestRunner implements TestRunner {
           stepExecution.reasoning = plan.reasoning;
 
           let action = toBrowserAction(plan.action, plan.args);
+          if (action.name === "evaluate" && !this.ctx.config.execution.allowEvaluate) {
+            throw new Error(
+              "The evaluate action is disabled because it runs arbitrary JavaScript. " +
+                "Enable it explicitly with `fhraqa config set execution.allowEvaluate true`.",
+            );
+          }
           if (action.name === "navigate") {
-            const resolved = resolveNavigateTarget(action.target, options.baseUrl ?? this.ctx.config.project.baseUrl);
+            const base = options.baseUrl ?? this.ctx.config.project.baseUrl;
+            const resolved = resolveNavigateTarget(action.target?.trim() || undefined, base) ?? base;
             if (resolved) action = { ...action, target: resolved, value: resolved };
           }
           let result: ActionResult = await withTimeout(
@@ -506,6 +583,13 @@ export class DefaultTestRunner implements TestRunner {
             }
           }
           stepExecution.status = result.success ? "passed" : "failed";
+          if (result.success) {
+            // Let a navigation or SPA render triggered by the action settle
+            // before the next step snapshots the page. networkidle catches
+            // client-side rendering that `load` misses; bounded so long-polling
+            // apps never hang the run.
+            await withTimeout(page.waitForLoadState("networkidle"), 5_000, signal).catch(() => undefined);
+          }
           break;
         }
         case "assertion": {
@@ -614,6 +698,39 @@ export class DefaultTestRunner implements TestRunner {
     return execution;
   }
 
+  /**
+   * Live progress file next to the run record, so CI, editors and coding
+   * agents can poll a run while it executes without reading a partial JSON.
+   */
+  private writeProgress(run: RunRecord): void {
+    try {
+      const tests = run.executions.map((execution) => ({
+        id: execution.id,
+        name: execution.scenario.name,
+        status: execution.status,
+        steps: {
+          total: execution.steps.length,
+          passed: execution.steps.filter((step) => step.status === "passed").length,
+          failed: execution.steps.filter((step) => step.status === "failed").length,
+        },
+        currentStep: execution.steps[execution.steps.length - 1]?.step.instruction,
+      }));
+      writeJson(join(this.ctx.store.dir, `${run.id}.progress.json`), {
+        runId: run.id,
+        status: run.status,
+        ...(run.runGroupId ? { runGroupId: run.runGroupId } : {}),
+        createdAt: run.createdAt,
+        updatedAt: nowIso(),
+        summary: run.summary,
+        completed: run.executions.length,
+        total: run.summary.total,
+        tests,
+      });
+    } catch (error) {
+      log.debug(`Could not write progress file: ${toErrorMessage(error)}`);
+    }
+  }
+
   private updateSummary(run: RunRecord): void {
     run.summary.total = run.executions.length;
     run.summary.passed = run.executions.filter((entry) => entry.status === "passed").length;
@@ -628,7 +745,7 @@ export class DefaultTestRunner implements TestRunner {
       engine: options.engine ?? config.browser.engine,
       headless: options.headed === undefined ? config.browser.headless : !options.headed,
       viewport: { ...config.browser.viewport },
-      slowMo: config.browser.slowMo,
+      slowMo: options.slowMo ?? config.browser.slowMo,
       deviceScaleFactor: config.browser.deviceScaleFactor,
       channel: config.browser.channel,
       timeout: options.timeout ?? config.execution.timeout,

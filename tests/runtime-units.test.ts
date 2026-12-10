@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { AIMemory } from "../src/ai/memory.js";
+import { AIMemory, trustOf } from "../src/ai/memory.js";
 import { looksLikeSelector } from "../src/ai/actionPlanner.js";
 import { ExplicitAgentOrchestrator } from "../src/agents/orchestrator.js";
 import { DefaultAgentRegistry } from "../src/agents/registry.js";
 import type { Agent, AgentContext } from "../src/agents/types.js";
 import { YamlDefinitionParser } from "../src/definitions/parser.js";
 import { FileRunStore } from "../src/engine/persistence.js";
+import { QuarantineStore } from "../src/engine/quarantine.js";
 import type { RunRecord } from "../src/engine/types.js";
 import { decodeMessage, protocolMessageSchema, serverMessageSchema } from "../src/session/protocol.js";
 
@@ -52,13 +53,14 @@ describe("AI memory", () => {
     const a = new AIMemory("project-a", dir);
     const b = new AIMemory("project-b", dir);
 
-    const first = await a.remember({ kind: "behavior", key: "login", value: { ok: true }, confidence: 0.5, evidence: ["observed sign-in"] });
-    const second = await a.remember({ kind: "behavior", key: "login", value: { ok: true }, confidence: 0.8, evidence: ["observed sign-in again"] });
+    const first = await a.remember({ kind: "behavior", key: "login", value: { ok: true }, evidence: ["observed sign-in"] });
+    const second = await a.remember({ kind: "behavior", key: "login", value: { ok: true }, counters: { confirmed: 1 }, evidence: ["observed sign-in again"] });
     expect(first.version).toBe(1);
     expect(second.version).toBe(2);
     expect(second.evidence).toHaveLength(2);
+    expect(second.counters.confirmed).toBe(1);
 
-    await b.remember({ kind: "behavior", key: "login", value: { ok: false }, confidence: 0.2, evidence: ["other project"] });
+    await b.remember({ kind: "behavior", key: "login", value: { ok: false }, evidence: ["other project"] });
     expect((await a.recall("behavior", "login"))?.version).toBe(2);
     expect((await b.recall("behavior", "login"))?.version).toBe(1);
 
@@ -69,9 +71,58 @@ describe("AI memory", () => {
   it("rejects entries without evidence and never stores expectations", async () => {
     const memory = new AIMemory("project", tempDir());
     await expect(
-      memory.remember({ kind: "behavior", key: "x", value: 1, confidence: 1, evidence: [] }),
+      memory.remember({ kind: "behavior", key: "x", value: 1, evidence: [] }),
     ).rejects.toThrow(/evidence/i);
     expect("rememberExpectation" in memory).toBe(false);
+  });
+
+  it("curates records with counters and idempotent operations", async () => {
+    const memory = new AIMemory("project", tempDir());
+    const entry = await memory.remember({
+      kind: "behavior",
+      key: "pay-button",
+      value: { selector: "#pay" },
+      evidence: ["observed #pay"],
+    });
+    expect(entry.status).toBe("candidate");
+    expect(trustOf(entry)).toBe(0.5);
+
+    const accepted = await memory.accept(entry.id, "op-accept-1");
+    expect(accepted.applied).toBe(true);
+    expect(accepted.entry?.status).toBe("active");
+    expect(accepted.entry?.counters.confirmed).toBe(1);
+
+    // Repeating the same operation id must not apply twice.
+    const repeated = await memory.accept(entry.id, "op-accept-1");
+    expect(repeated.applied).toBe(false);
+    expect((await memory.show(entry.id))?.counters.confirmed).toBe(1);
+
+    await memory.recordOutcome(entry.id, "helpful");
+    await memory.recordOutcome(entry.id, "harmful");
+    const scored = await memory.show(entry.id);
+    expect(scored?.counters.helpful).toBe(1);
+    expect(scored?.counters.harmful).toBe(1);
+    expect(trustOf(scored!)).toBeCloseTo(2 / 3, 2);
+
+    const rejected = await memory.reject(entry.id, "selector changed");
+    expect(rejected.entry?.status).toBe("deprecated");
+    expect(await memory.recall("behavior", "pay-button")).toBeNull();
+  });
+
+  it("reads legacy array-format memory files", async () => {
+    const dir = tempDir();
+    const file = join(dir, "project.json");
+    writeFileSync(
+      file,
+      JSON.stringify([
+        { id: "mem_old", projectId: "project", kind: "navigation", key: "home", value: { views: ["/"] }, version: 3, confidence: 0.8, evidence: ["prior run"], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+      ]),
+    );
+    const memory = new AIMemory("project", dir);
+    const entry = await memory.show("mem_old");
+    expect(entry?.version).toBe(3);
+    expect(entry?.status).toBe("active");
+    expect(entry?.counters.confirmed).toBe(0);
   });
 });
 
@@ -200,6 +251,40 @@ describe("run persistence", () => {
     expect(JSON.stringify(reloaded)).not.toContain("[Circular]");
     expect(reloaded?.executions[0]?.steps[0]?.step.instruction).toBe("navigate to /");
     expect(readFileSync(join(dir, "run_unit.json"), "utf8")).toContain("navigate to /");
+  });
+});
+
+describe("quarantine and run groups", () => {
+  it("records quarantine decisions without editing tests", async () => {
+    const file = join(tempDir(), "quarantine.json");
+    const store = new QuarantineStore(file);
+    expect(store.list()).toEqual([]);
+    store.add("login-test", "known flaky");
+    expect(store.isQuarantined("login-test")).toBe(true);
+    expect(store.isQuarantined("other")).toBe(false);
+    expect(store.remove("login-test")).toBe(true);
+    expect(store.remove("login-test")).toBe(false);
+  });
+
+  it("filters persisted runs by run group", async () => {
+    const dir = tempDir();
+    const store = new FileRunStore(dir);
+    const base = {
+      status: "passed",
+      mode: "single",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      summary: { total: 0, passed: 0, failed: 0, skipped: 0, durationMs: 0 },
+      executions: [],
+      artifacts: [],
+    };
+    await store.save({ ...base, id: "run_a", runGroupId: "group-1" } as unknown as RunRecord);
+    await store.save({ ...base, id: "run_b", runGroupId: "group-2" } as unknown as RunRecord);
+    await store.save({ ...base, id: "run_c" } as unknown as RunRecord);
+
+    const group = await store.list({ runGroupId: "group-1" });
+    expect(group.map((run) => run.id)).toEqual(["run_a"]);
+    expect(await store.list()).toHaveLength(3);
   });
 });
 

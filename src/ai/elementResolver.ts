@@ -1,5 +1,14 @@
 import type { BrowserPage, ElementDescriptor, PageSnapshot } from "../browser/types.js";
-import { clamp, asNumber, asRecord, asString, scoreElement } from "./localProvider.js";
+import { sleep } from "../utils/id.js";
+import {
+  clamp,
+  asNumber,
+  asRecord,
+  asString,
+  elementSearchText,
+  scoreElement,
+  tokenize,
+} from "./localProvider.js";
 import type { AIProvider, ElementResolution, ElementResolver } from "./types.js";
 
 function emptySnapshot(url = ""): PageSnapshot {
@@ -36,13 +45,44 @@ export class ScoringElementResolver implements ElementResolver {
       }
     }
     const elements = current.elements ?? [];
-    const scored = elements
-      .map((element, index) => ({ element, index, score: scoreElement(instruction, element) }))
+    const wanted = new Set(tokenize(instruction));
+
+    /**
+     * A candidate must share at least one exact word with the instruction.
+     * Without this, partial-substring noise can make "Add to cart" match a
+     * "Login" button when the snapshot is stale or the element is absent.
+     */
+    const hasExactOverlap = (element: ElementDescriptor): boolean => {
+      const words = new Set(tokenize(elementSearchText(element)));
+      for (const word of wanted) {
+        if (word.length > 2 && words.has(word)) return true;
+      }
+      return false;
+    };
+
+    let candidates = elements.filter(hasExactOverlap);
+    // A caller-supplied snapshot can be stale right after a navigation or SPA
+    // render. If nothing matches, poll the live page briefly before giving up.
+    if (candidates.length === 0 && snapshot) {
+      for (let attempt = 0; attempt < 3 && candidates.length === 0; attempt += 1) {
+        await sleep(attempt === 0 ? 0 : 400);
+        try {
+          current = await page.snapshot({ fresh: true });
+          elements.splice(0, elements.length, ...(current.elements ?? []));
+          candidates = elements.filter(hasExactOverlap);
+        } catch {
+          break; // Keep the original snapshot; resolution reports no match.
+        }
+      }
+    }
+    const scored = candidates
+      .map((element) => ({ element, index: elements.indexOf(element), score: scoreElement(instruction, element) }))
       .sort((a, b) => b.score - a.score || a.index - b.index);
 
-    let reasoning = `Scored ${elements.length} element(s) for "${instruction}"; best match ${
-      scored[0] ? describe(scored[0].element) : "none"
-    }.`;
+    let reasoning =
+      candidates.length === elements.length
+        ? `Scored ${elements.length} element(s) for "${instruction}"; best match ${scored[0] ? describe(scored[0].element) : "none"}.`
+        : `Scored ${elements.length} element(s) for "${instruction}", ${candidates.length} share a word with it; best match ${scored[0] ? describe(scored[0].element) : "none"}.`;
 
     const shouldAskProvider =
       this.provider?.isConfigured() === true && this.provider.name !== "local";
@@ -66,9 +106,15 @@ export class ScoringElementResolver implements ElementResolver {
         const providerConfidence = clamp(asNumber(record?.confidence, 0));
         const match = scored.find((item) => item.element.ref === ref);
         if (match) {
-          match.score = clamp(match.score * 0.7 + providerConfidence * 0.3);
+          // The model decides; heuristics only supplied the candidate set.
+          match.score = clamp(Math.max(match.score, providerConfidence));
           scored.sort((a, b) => b.score - a.score || a.index - b.index);
-          reasoning += ` AI provider suggested ${ref} with confidence ${providerConfidence.toFixed(2)}.`;
+          const position = scored.indexOf(match);
+          if (position > 0) {
+            scored.splice(position, 1);
+            scored.unshift(match);
+          }
+          reasoning += ` AI provider selected ${ref} with confidence ${providerConfidence.toFixed(2)}.`;
         }
       } catch {
         // Scoring heuristics remain authoritative when the provider fails.

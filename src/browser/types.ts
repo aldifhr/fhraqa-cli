@@ -40,7 +40,28 @@ export type ActionName =
   | "uncheck"
   | "screenshot"
   | "wait"
-  | "evaluate";
+  | "evaluate"
+  | "upload"
+  | "download"
+  | "mock"
+  | "unmock"
+  | "saveAuth"
+  | "loadAuth"
+  | "goBack"
+  | "goForward"
+  | "refresh"
+  | "cookie"
+  | "header"
+  | "localStorage"
+  | "dialog"
+  | "waitForUrl"
+  | "checkPageContains"
+  | "checkPageDoesNotContain"
+  | "rightClick"
+  | "focus"
+  | "blur"
+  | "keyDown"
+  | "keyUp";
 
 export interface BrowserAction {
   name: ActionName;
@@ -104,6 +125,8 @@ export interface SnapshotOptions {
   maxDomChars?: number;
   includeHidden?: boolean;
   interactiveOnly?: boolean;
+  /** Ignore the page's cached snapshot and inspect the live DOM. */
+  fresh?: boolean;
 }
 
 export interface ConsoleEntry {

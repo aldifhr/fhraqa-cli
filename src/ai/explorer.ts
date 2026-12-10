@@ -1,4 +1,5 @@
 import type {
+  ActionName,
   ActionResult,
   BrowserPage,
   BrowserSession,
@@ -27,13 +28,32 @@ interface QueueItem {
   via?: { target: string; label: string };
   /** Dedupe key: a URL alone is not unique for SPA views. */
   key: string;
+  /** The page is already showing this view; observe it without navigating. */
+  alreadyLoaded?: boolean;
 }
 
 /** Labels that look like navigation, and labels that could mutate data. */
 const NAVIGATION_LABEL =
   /\b(products?|transactions?|reports?|settings?|dashboard|orders?|customers?|inventory|home|profile|account|users?|analytics|payments?|history|overview|pos)\b/i;
-const DESTRUCTIVE_LABEL =
-  /\b(sign ?out|log ?out|delete|remove|checkout|pay|purchase|place order|submit|save|update|add to cart|clear|reset|cancel|archive|refund)\b/i;
+
+/**
+ * Hard safety net, not a routing heuristic: exploratory clicks must never
+ * sign out, delete data, pay, or place an order. The LLM is also instructed
+ * to avoid these; this list guarantees it.
+ */
+/**
+ * Actions that must never be taken during exploration. Opening a checkout
+ * form is allowed (it is read-only), but finalizing an order is not.
+ */
+const UNSAFE_INTERACTION =
+  /\b(sign ?out|log ?out|delete|remove|pay\b|purchase|place order|confirm order|submit order|complete order|finish|refund|archive|reset|clear cart)\b/i;
+
+/**
+ * Third-party telemetry that commonly returns 401/404 and logs console noise.
+ * Excluded from findings so real application failures stay visible.
+ */
+const TELEMETRY =
+  /(?:analytics|telemetry|beacon|collect|tracking|unique-events|summed-events|google-analytics|googletagmanager|segment\.(?:io|com)|sentry\.io|hotjar|clarity\.ms)/i;
 
 function compactText(text: string, max = 300): string {
   const clean = text.replace(/\s+/g, " ").trim();
@@ -106,10 +126,140 @@ function isLabeledInput(element: ElementDescriptor): boolean {
 export class HeuristicExplorer implements BrowserExplorer {
   private readonly aiProvider?: AIProvider;
   private readonly elementResolver: ElementResolver;
+  private readonly memory?: import("./memory.js").AIMemory;
 
-  constructor(options: { aiProvider?: AIProvider; elementResolver?: ElementResolver } = {}) {
+  constructor(
+    options: {
+      aiProvider?: AIProvider;
+      elementResolver?: ElementResolver;
+      memory?: import("./memory.js").AIMemory;
+    } = {},
+  ) {
     this.aiProvider = options.aiProvider;
     this.elementResolver = options.elementResolver ?? new ScoringElementResolver(options.aiProvider);
+    this.memory = options.memory;
+  }
+
+  /** True when a real model (not the offline engine) is available. */
+  private hasModel(): boolean {
+    return this.aiProvider?.isConfigured() === true && this.aiProvider.name !== "local";
+  }
+
+  /**
+   * Ask the model which interaction to take next. The model decides; this
+   * method only validates the reply (refs must exist, actions must be legal)
+   * and enforces the safety net. Returns null when the model is unavailable
+   * or the reply is unusable, so the deterministic crawl can take over.
+   */
+  private async suggestInteractions(
+    snapshot: PageSnapshot,
+    task: string,
+    visited: string[],
+  ): Promise<{
+    actions: Array<{ target: string; action: ActionName; value?: string; label: string; reason: string }>;
+    done: boolean;
+    findings: Array<{ title: string; detail: string; severity: ExplorationFinding["severity"] }>;
+    summary?: string;
+  } | null> {
+    if (!this.hasModel() || !this.aiProvider) return null;
+
+    const candidates = (snapshot.elements ?? [])
+      .filter((element) => element.visible && element.enabled && (element.ref || element.selector))
+      .filter((element) => {
+        const tag = (element.tag ?? "").toLowerCase();
+        return (
+          ["a", "button", "input", "select", "textarea", "summary", "option", "label"].includes(tag) ||
+          ["button", "link", "tab", "menuitem", "textbox", "checkbox", "combobox", "searchbox", "switch"].includes(
+            element.role ?? "",
+          )
+        );
+      })
+      .slice(0, 40)
+      .map((element) => ({
+        ref: element.ref,
+        role: element.role,
+        tag: element.tag,
+        name: element.name,
+        text: (element.text ?? "").slice(0, 60),
+        type: element.attributes?.type,
+        placeholder: element.attributes?.placeholder,
+      }));
+    if (candidates.length === 0) return null;
+
+    try {
+      const response = await this.aiProvider.completeJson<unknown>({
+        task: "explore",
+        system: [
+          "You are an exploratory QA agent driving a real browser.",
+          "Given the task, the current page and its interactive elements, choose at most 2 next interactions that make progress.",
+          "Prefer navigation that reveals new areas; fill forms only when the task requires it.",
+          "Never choose destructive or transactional actions (sign out, delete, remove, pay, place order, confirm/submit/complete order, finish checkout, refund, reset).",
+          "You may open read-only areas such as a checkout form, but never finalize an order.",
+          "Report any bug or suspicious behaviour you can see as a finding with concrete evidence.",
+          'Reply with JSON: {"actions":[{"ref":"ref@N","action":"click|fill|select|hover|press","value":"optional","reason":"why"}],"done":false,"findings":[{"title":"...","detail":"...","severity":"info|low|medium|high|critical"}],"summary":"optional"}',
+        ].join(" "),
+        prompt: [
+          `Task: ${task}`,
+          `URL: ${snapshot.url}`,
+          `Title: ${snapshot.title}`,
+          `Already visited views: ${visited.slice(0, 20).join(" | ") || "(none)"}`,
+          `Interactive elements: ${JSON.stringify(candidates)}`,
+        ].join("\n"),
+        temperature: 0,
+        hints: { candidates, task, visited, url: snapshot.url },
+      });
+
+      const record = asRecord(response) ?? {};
+      const byRef = new Map(candidates.map((candidate) => [candidate.ref, candidate]));
+      const actions = asArray(record.actions)
+        .map(asRecord)
+        .filter((entry): entry is Record<string, unknown> => entry !== null)
+        .map((entry) => {
+          const ref = asString(entry.ref);
+          const candidate = byRef.get(ref);
+          const action = asString(entry.action).toLowerCase() as ActionName;
+          if (!candidate) return null;
+          if (!["click", "fill", "select", "hover", "press"].includes(action)) return null;
+          const label = candidate.name || candidate.text || candidate.placeholder || ref;
+          if (UNSAFE_INTERACTION.test(label)) return null;
+          return {
+            target: candidate.ref ?? ref,
+            action,
+            ...(asString(entry.value) ? { value: asString(entry.value) } : {}),
+            label,
+            reason: asString(entry.reason) || "Model-selected interaction.",
+          };
+        })
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+        .slice(0, 2);
+
+      const findings = asArray(record.findings)
+        .map(asRecord)
+        .filter((entry): entry is Record<string, unknown> => entry !== null)
+        .map((entry) => {
+          const title = asString(entry.title);
+          if (!title) return null;
+          const severity = asString(entry.severity);
+          return {
+            title,
+            detail: asString(entry.detail) || title,
+            severity: (["info", "low", "medium", "high", "critical"].includes(severity)
+              ? severity
+              : "info") as ExplorationFinding["severity"],
+          };
+        })
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+      return {
+        actions,
+        done: record.done === true,
+        findings,
+        ...(asString(record.summary) ? { summary: asString(record.summary) } : {}),
+      };
+    } catch {
+      // Rate-limited or malformed reply: fall back to the deterministic crawl.
+      return null;
+    }
   }
 
   async explore(
@@ -135,8 +285,30 @@ export class HeuristicExplorer implements BrowserExplorer {
       origin = "";
     }
 
+    // Project memory from earlier explorations of the same app.
+    const memoryKey = `explore:${origin || goal.url}`;
+    let priorViews: string[] = [];
+    if (this.memory) {
+      try {
+        const prior = await this.memory.recall("navigation", memoryKey);
+        const value = prior?.value as { views?: unknown } | undefined;
+        if (Array.isArray(value?.views)) {
+          priorViews = value.views.filter((view): view is string => typeof view === "string");
+        }
+      } catch {
+        // Memory is an optimisation; exploration continues without it.
+      }
+    }
+
     const addFinding = (finding: Omit<ExplorationFinding, "id">): void => {
-      const key = `${finding.category}|${finding.title}|${finding.detail}`;
+      // Snapshot refs change on every page load; normalize them so the same
+      // issue is not reported once per visit.
+      const normalized = finding.detail.replace(/ref@\d+/g, "ref");
+      // Accessibility issues are identical across pages: dedupe by kind only.
+      const key =
+        finding.category === "accessibility"
+          ? `${finding.category}|${finding.title}|${normalized}`
+          : `${finding.category}|${finding.title}|${finding.url}|${normalized}`;
       if (findingKeys.has(key)) return;
       findingKeys.add(key);
       findings.push({ ...finding, id: newId("finding") });
@@ -166,6 +338,7 @@ export class HeuristicExplorer implements BrowserExplorer {
 
       for (const entry of consoleEntries) {
         if (entry.type !== "error") continue;
+        if (TELEMETRY.test(entry.text) || TELEMETRY.test(entry.location?.url ?? "")) continue;
         limitedAdd("bug", {
           severity: "medium",
           category: "bug",
@@ -180,6 +353,8 @@ export class HeuristicExplorer implements BrowserExplorer {
         const status = entry.status ?? 0;
         if (status < 400) continue;
         if (status === 404 && /favicon/i.test(entry.url)) continue;
+        // Telemetry failures are not application defects.
+        if (TELEMETRY.test(entry.url) && (entry.method === "POST" || /analytics|telemetry|events?/i.test(entry.url))) continue;
         limitedAdd("bug", {
           severity: status >= 500 ? "high" : "medium",
           category: "bug",
@@ -321,16 +496,24 @@ export class HeuristicExplorer implements BrowserExplorer {
         };
         const result = await browserPage.act({ name: "click", target: submitTarget });
         record(step, result, "Submitting the sign-in form.", loginSnapshot.url);
-        await sleep(1500);
         await browserPage.waitForLoadState("load").catch(() => undefined);
       }
 
-      const after = await browserPage.snapshot();
-      const stillOnLogin =
-        /password/i.test(after.dom) &&
-        (after.elements ?? []).some(
+      // Wait for the SPA to finish authenticating instead of guessing a delay.
+      // Always bypass the snapshot cache: the DOM changes asynchronously.
+      let after = await browserPage.snapshot({ fresh: true });
+      const deadline = Date.now() + 12_000;
+      while (Date.now() < deadline) {
+        const passwordVisible = (after.elements ?? []).some(
           (element) => (element.attributes?.type ?? "").toLowerCase() === "password" && element.visible,
         );
+        if (!passwordVisible) break;
+        await sleep(500);
+        after = await browserPage.snapshot({ fresh: true });
+      }
+      const stillOnLogin = (after.elements ?? []).some(
+        (element) => (element.attributes?.type ?? "").toLowerCase() === "password" && element.visible,
+      );
       if (stillOnLogin) {
         addFinding({
           severity: "high",
@@ -354,19 +537,129 @@ export class HeuristicExplorer implements BrowserExplorer {
       await takeScreenshot(browserPage, steps.length);
     }
 
-    queued.add(initial);
-    const queue: QueueItem[] = [{ url: initial, depth: 0, key: initial }];
+    // Model-driven exploration: the LLM chooses interactions, validated
+    // against the live snapshot. Falls back to the deterministic crawl when
+    // the model is unavailable, rate-limited, or makes no progress.
+    let agentSummary: string | undefined;
+    let agentActions = 0;
+    const doneActions = new Set<string>();
+    if (this.hasModel() && browserPage) {
+      let snapshot = await browserPage.snapshot({ fresh: true });
+      if (!coverage.includes(snapshot.url)) coverage.push(snapshot.url);
+      pagesVisited.push({ url: snapshot.url, title: snapshot.title || "(no title)", snapshot });
+      analyzePage(snapshot, snapshot.url, browserPage);
 
-    while (queue.length > 0 && steps.length < maxSteps) {
+      while (steps.length < maxSteps) {
+        // "prior:"/"done:" entries tell the model what earlier runs and this
+        // run already covered so it moves on instead of looping.
+        const visitedForPrompt = [
+          ...priorViews.map((view) => `prior:${view}`),
+          ...coverage,
+          ...[...doneActions].map((entry) => `done:${entry}`),
+        ];
+        const suggestion = await this.suggestInteractions(snapshot, goal.task, visitedForPrompt);
+        if (!suggestion) break;
+        if (suggestion.summary) agentSummary = suggestion.summary;
+        for (const finding of suggestion.findings) {
+          addFinding({
+            severity: finding.severity,
+            category: "bug",
+            title: finding.title,
+            detail: finding.detail,
+            url: snapshot.url,
+            evidence: [snapshot.url, "reported by the exploration model"],
+          });
+        }
+        if (suggestion.done || suggestion.actions.length === 0) break;
+
+        let stagnant = 0;
+        for (const next of suggestion.actions) {
+          if (steps.length >= maxSteps) break;
+          const coverageBefore = coverage.length;
+          const findingsBefore = findings.length;
+          const signature = `${next.action}:${next.label}`;
+          if (doneActions.has(signature)) continue;
+          doneActions.add(signature);
+          const result = await browserPage.act({
+            name: next.action,
+            target: next.target,
+            ...(next.value !== undefined ? { value: next.value } : {}),
+          });
+          agentActions += 1;
+          const step: TestStep = {
+            kind: "action",
+            instruction: `${next.action} "${next.label}"`,
+            action: next.action,
+            target: next.target,
+            ...(next.value !== undefined ? { value: next.value } : {}),
+          };
+          const event: ExplorationStep = {
+            index: steps.length + 1,
+            step,
+            result,
+            reasoning: next.reason,
+            pageUrl: snapshot.url,
+          };
+          steps.push(event);
+          onProgress?.(event);
+
+          await sleep(500);
+          if (!result.success) break;
+          try {
+            snapshot = await browserPage.snapshot({ fresh: true });
+          } catch {
+            break;
+          }
+          const viewLabel = `${snapshot.url} [${next.label}]`;
+          if (!coverage.includes(viewLabel)) coverage.push(viewLabel);
+          pagesVisited.push({ url: viewLabel, title: snapshot.title || "(no title)", snapshot });
+          analyzePage(snapshot, snapshot.url, browserPage);
+          await takeScreenshot(browserPage, steps.length);
+
+          // Stop when several interactions add neither coverage nor findings.
+          stagnant =
+            coverage.length === coverageBefore && findings.length === findingsBefore
+              ? stagnant + 1
+              : 0;
+          if (stagnant >= 4) break;
+        }
+        if (stagnant >= 4) break;
+      }
+    }
+
+    const queue: QueueItem[] = goal.credentials
+      ? [{ url: initial, depth: 0, key: `${initial}#current`, alreadyLoaded: true }]
+      : [{ url: initial, depth: 0, key: initial }];
+    for (const item of queue) queued.add(item.key);
+
+    let currentUrl = initial;
+    while (agentActions === 0 && queue.length > 0 && steps.length < maxSteps) {
       const item = queue.shift()!;
       let result: ActionResult;
       if (browserPage) {
         try {
-          result = await browserPage.act({ name: "navigate", target: item.url });
-          await browserPage.waitForLoadState("load");
-          if (item.via && result.success) {
+          if (item.alreadyLoaded) {
+            // Observe the current view as-is; reloading can drop a just-created SPA session.
+            result = {
+              action: "navigate",
+              target: item.url,
+              success: true,
+              durationMs: 0,
+              timestamp: nowIso(),
+              details: { alreadyLoaded: true },
+            };
+          } else if (item.via && currentUrl === item.url) {
+            // Same SPA document: click the control directly. Reloading first
+            // would re-render the DOM and invalidate the captured selector.
             result = await browserPage.act({ name: "click", target: item.via.target });
             await sleep(600);
+          } else {
+            result = await browserPage.act({ name: "navigate", target: item.url });
+            await browserPage.waitForLoadState("load");
+            if (item.via && result.success) {
+              result = await browserPage.act({ name: "click", target: item.via.target });
+              await sleep(600);
+            }
           }
         } catch (error) {
           result = failedResult(item.url, error instanceof Error ? error.message : String(error));
@@ -388,6 +681,7 @@ export class HeuristicExplorer implements BrowserExplorer {
       }
 
       const pageUrl = snapshot.url || item.url;
+      currentUrl = pageUrl;
       const viewLabel = item.via ? `${pageUrl} [${item.via.label}]` : pageUrl;
       pagesVisited.push({ url: viewLabel, title: snapshot.title || "(no title)", snapshot });
       if (!coverage.includes(viewLabel)) coverage.push(viewLabel);
@@ -406,16 +700,19 @@ export class HeuristicExplorer implements BrowserExplorer {
       onProgress?.(event);
 
       if (!result.success) {
+        const isAction = Boolean(item.via);
         addFinding({
-          severity: "high",
-          category: "bug",
-          title: `Page failed to load: ${pageUrl}`,
-          detail: result.error ?? `Navigation to ${item.url} was unsuccessful.`,
+          severity: isAction ? "medium" : "high",
+          category: isAction ? "ux" : "bug",
+          title: isAction ? `Could not open "${item.via?.label}"` : `Page failed to load: ${pageUrl}`,
+          detail: result.error ? result.error.split("\n")[0]! : `Navigation to ${item.url} was unsuccessful.`,
           url: pageUrl,
-          evidence: [item.url, result.error ?? "navigation returned success=false"],
+          evidence: [item.url, result.error ?? "action returned success=false"],
           suggestedStep: {
             kind: "note",
-            instruction: `Verify that ${item.url} is reachable`,
+            instruction: isAction
+              ? `Verify that "${item.via?.label}" is reachable from ${pageUrl}`
+              : `Verify that ${item.url} is reachable`,
             text: "Check the base URL and server availability.",
           },
         });
@@ -466,14 +763,17 @@ export class HeuristicExplorer implements BrowserExplorer {
 
           // SPA navigation: tabs, menu items and nav buttons. Guardrails keep
           // exploration from triggering destructive or transactional actions.
-          const label = [element.name, element.text].filter(Boolean).join(" ").trim();
+          const name = (element.name ?? "").trim();
+          const text = (element.text ?? "").trim();
+          const label = name && text && name !== text ? `${name} ${text}` : text || name;
           if (!label || label.length > 60) continue;
+          const selectorHint = (element.selector ?? "").toLowerCase();
+          const inGlobalNav = /\b(nav|aside|header|sidebar|menu)\b/.test(selectorHint);
           const looksNavigable =
             element.role === "tab" ||
             element.role === "menuitem" ||
-            element.role === "button" ||
-            tag === "button";
-          if (!looksNavigable || !NAVIGATION_LABEL.test(label) || DESTRUCTIVE_LABEL.test(label)) continue;
+            ((element.role === "button" || tag === "button") && inGlobalNav);
+          if (!looksNavigable || !NAVIGATION_LABEL.test(label) || UNSAFE_INTERACTION.test(label)) continue;
           if (spaViews >= 8) break;
           const target = element.selector ?? element.ref;
           if (!target) continue;
@@ -487,6 +787,7 @@ export class HeuristicExplorer implements BrowserExplorer {
     }
 
     let summary = `Explored ${pagesVisited.length} page(s) for "${goal.task}" and recorded ${findings.length} finding(s).`;
+    if (agentSummary) summary = `${agentSummary} (${pagesVisited.length} page(s), ${findings.length} finding(s))`;
     if (this.aiProvider?.isConfigured() === true && this.aiProvider.name !== "local") {
       try {
         const response = await this.aiProvider.completeJson<unknown>({
@@ -538,6 +839,25 @@ export class HeuristicExplorer implements BrowserExplorer {
       }
     } catch {
       // Artifact listing is optional.
+    }
+
+    if (this.memory) {
+      try {
+        await this.memory.remember({
+          kind: "navigation",
+          key: memoryKey,
+          value: {
+            views: coverage.slice(0, 50),
+            findings: findings.map((finding) => finding.title).slice(0, 20),
+            updatedAt: nowIso(),
+          },
+          provenance: { origin: "explore", command: "fhraqa explore" },
+          counters: { helpful: 1 },
+          evidence: [`explored ${pagesVisited.length} page(s)`, `recorded ${findings.length} finding(s)`],
+        });
+      } catch {
+        // A failed memory write must never fail an exploration.
+      }
     }
 
     const finishedAt = nowIso();

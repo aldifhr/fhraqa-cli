@@ -1,5 +1,6 @@
 node_modules/
 dist/
+ROADMAP.md
 .fhraqa/
 coverage/
 test-results/

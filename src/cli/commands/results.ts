@@ -464,6 +464,84 @@ th{color:#667}.passed{color:#12805c}.failed{color:#c02638}a{color:#0b62d6}</styl
   });
 }
 
+type CompareKind = "unchanged" | "fixed" | "regressed" | "changed" | "added" | "missing";
+
+export async function resultsCompareCommand(
+  leftId: string,
+  rightId: string,
+  options: { json?: boolean },
+): Promise<void> {
+  const runtime = await buildRuntime({ json: options.json });
+  const left = await resolveRun(runtime, leftId);
+  const right = await resolveRun(runtime, rightId);
+
+  const indexOf = (run: RunRecord) =>
+    new Map(run.executions.map((execution) => [execution.scenario.id, { status: execution.status, name: execution.scenario.name }]));
+  const before = indexOf(left);
+  const after = indexOf(right);
+  const ids = [...new Set([...before.keys(), ...after.keys()])].sort();
+
+  const entries = ids.map((id) => {
+    const prev = before.get(id);
+    const next = after.get(id);
+    const from = prev?.status ?? "missing";
+    const to = next?.status ?? "missing";
+    const kind: CompareKind =
+      from === to
+        ? "unchanged"
+        : from === "missing"
+          ? "added"
+          : to === "missing"
+            ? "missing"
+            : from === "failed" && to === "passed"
+              ? "fixed"
+              : from === "passed" && to === "failed"
+                ? "regressed"
+                : "changed";
+    return { scenarioId: id, name: next?.name ?? prev?.name ?? id, before: from, after: to, kind };
+  });
+
+  const summary = {
+    total: entries.length,
+    fixed: entries.filter((entry) => entry.kind === "fixed").length,
+    regressed: entries.filter((entry) => entry.kind === "regressed").length,
+    changed: entries.filter((entry) => entry.kind === "changed").length,
+    added: entries.filter((entry) => entry.kind === "added").length,
+    missing: entries.filter((entry) => entry.kind === "missing").length,
+    unchanged: entries.filter((entry) => entry.kind === "unchanged").length,
+  };
+
+  if (options.json) {
+    printJson({ left: left.id, right: right.id, summary, entries });
+    return;
+  }
+  header(`Compare ${left.id} → ${right.id}`);
+  keyValue([
+    ["fixed", summary.fixed],
+    ["regressed", summary.regressed],
+    ["changed", summary.changed],
+    ["added", summary.added],
+    ["missing", summary.missing],
+    ["unchanged", summary.unchanged],
+  ]);
+  table(
+    ["Test", "Before", "After", "Change"],
+    entries
+      .filter((entry) => entry.kind !== "unchanged")
+      .map((entry) => [
+        entry.name,
+        entry.before,
+        entry.after,
+        entry.kind === "regressed" ? pc.red(entry.kind) : entry.kind === "fixed" ? pc.green(entry.kind) : entry.kind,
+      ]),
+  );
+  console.log(
+    pc.gray(
+      "\n  A status change is an observation, not proof that a defect was introduced or fixed.",
+    ),
+  );
+}
+
 export function registerResults(program: Command): void {
   const results = program
     .command("results")
@@ -505,4 +583,10 @@ export function registerResults(program: Command): void {
     .description("Serve a local read-only viewer for persisted runs")
     .option("--port <port>", "port for the viewer (default 58889)")
     .action(resultsViewCommand);
+
+  results
+    .command("compare <left-run> <right-run>")
+    .description("Compare statuses between two runs (e.g. before and after a fix)")
+    .option("--json", "machine-readable output")
+    .action(resultsCompareCommand);
 }

@@ -2,7 +2,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { ensureDir, writeJson } from "../../utils/fs.js";
+import { ensureDir, readJson, writeJson, writeText } from "../../utils/fs.js";
+import YAML from "yaml";
+import { fromConfig, safeValidateConfig, validateConfig } from "@fhraqa/config";
 import { sleep } from "../../utils/id.js";
 import type { RunProgressEvent, ScenarioSource } from "../../engine/types.js";
 import {
@@ -17,8 +19,10 @@ import {
   stepLine,
   table,
 } from "../ui.js";
-import { buildRuntime, launchOptions } from "../context.js";
+import { buildRuntime, launchOptions, resolveRun } from "../context.js";
 import { selectChangedSources } from "../../ai/selection.js";
+import { QuarantineStore } from "../../engine/quarantine.js";
+import { availableParallelism } from "node:os";
 
 export interface TestCreateOptions {
   task?: string;
@@ -44,6 +48,13 @@ export interface TestRunOptions {
   waitOn?: string;
   waitOnTimeout?: string;
   changed?: string | boolean;
+  parallel?: string;
+  env?: string;
+  fromSnapshot?: string;
+  slowMo?: string;
+  runGroupId?: string;
+  skipQuarantined?: boolean;
+  onlyQuarantined?: boolean;
 }
 
 /** Split selected scenarios deterministically across shards (1-indexed). */
@@ -155,8 +166,75 @@ function progressPrinter(options: TestRunOptions) {
 }
 
 export async function testRun(target: string | undefined, options: TestRunOptions): Promise<void> {
-  const runtime = await buildRuntime({ json: options.json });
-  let sources = await runtime.engine.parser.parseAll();
+  const restored: Array<[string, string | undefined]> = [];
+  try {
+    await executeTestRun(target, options, restored);
+  } finally {
+    // Environment variables selected with --env apply only to this run.
+    for (const [name, value] of restored) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+async function executeTestRun(
+  target: string | undefined,
+  options: TestRunOptions,
+  restored: Array<[string, string | undefined]>,
+): Promise<void> {
+  if (
+    options.runGroupId &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(options.runGroupId)
+  ) {
+    throw new Error("--run-group-id must be a UUID (e.g. 3f1a6b0c-9d84-4d1e-8f0a-2c7b5e6d9a11).");
+  }
+
+  let runtime = await buildRuntime({ json: options.json });
+
+  // Environment selection must happen before definitions are parsed, since
+  // ${ENV_VAR} placeholders are resolved at parse time.
+  let environmentBaseUrl: string | undefined;
+  if (options.env) {
+    const environment = runtime.config.environments.find((entry) => entry.name === options.env);
+    if (!environment) {
+      const available = runtime.config.environments.map((entry) => entry.name).join(", ") || "(none configured)";
+      throw new Error(`Unknown environment "${options.env}". Available: ${available}`);
+    }
+    for (const [name, value] of Object.entries(environment.envVariables)) {
+      restored.push([name, process.env[name]]);
+      process.env[name] = value;
+    }
+    environmentBaseUrl = environment.baseUrl;
+    if (!options.json) hint(`Using environment "${environment.name}"${environment.baseUrl ? ` (${environment.baseUrl})` : ""}`);
+  }
+
+  // Snapshot replay: use the frozen config and copied definitions instead of
+  // the current project state, so a run is reproducible later.
+  let definitionsDir: string | undefined;
+  if (options.fromSnapshot) {
+    const snapshotDir = isAbsolute(options.fromSnapshot)
+      ? options.fromSnapshot
+      : join(runtime.paths.root, options.fromSnapshot);
+    const manifest = readJson<{ id?: string }>(join(snapshotDir, "manifest.json"));
+    if (!manifest) throw new Error(`Not a fhraqa snapshot (missing manifest.json): ${snapshotDir}`);
+    const rawConfig = readJson<unknown>(join(snapshotDir, "config.json"));
+    if (!rawConfig) throw new Error(`Snapshot has no config.json: ${snapshotDir}`);
+    const parsed = safeValidateConfig(rawConfig);
+    if (!parsed.success) {
+      throw new Error(`Snapshot config is invalid: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
+    }
+    const replayConfig = join(runtime.paths.localDir, "replays", `${manifest.id ?? "snapshot"}.config.yaml`);
+    writeText(replayConfig, YAML.stringify(fromConfig(validateConfig(parsed.data))));
+    runtime = await buildRuntime({ json: options.json, configPath: replayConfig });
+    definitionsDir = join(snapshotDir, "definitions");
+    if (!options.json) hint(`Replaying snapshot ${manifest.id ?? ""} from ${snapshotDir}`);
+  }
+
+  const baseUrl = options.baseUrl ?? environmentBaseUrl ?? runtime.config.project.baseUrl;
+  let sources = await runtime.engine.parser.parseAll(
+    definitionsDir ? { dir: definitionsDir, pattern: "**/*.{json,yaml,yml,ts,js,mjs}" } : undefined,
+  );
   if (target) {
     const needle = target.toLowerCase();
     sources = sources.filter(
@@ -189,6 +267,14 @@ export async function testRun(target: string | undefined, options: TestRunOption
     if (!options.json) hint(selection.reason);
   }
 
+  // Quarantined tests still run by default; their failures just do not gate CI.
+  const quarantine = new QuarantineStore(join(runtime.paths.localDir, "quarantine.json"));
+  const quarantined = new Set(quarantine.list().map((entry) => entry.testId));
+  const isQuarantined = (source: ScenarioSource): boolean =>
+    quarantined.has(source.id) || quarantined.has(source.scenario.id);
+  if (options.skipQuarantined) sources = sources.filter((source) => !isQuarantined(source));
+  if (options.onlyQuarantined) sources = sources.filter(isQuarantined);
+
   if (sources.length === 0) throw new Error("No scenarios to run.");
 
   if (options.shardCount !== undefined) {
@@ -211,7 +297,7 @@ export async function testRun(target: string | undefined, options: TestRunOption
       suite: source.suite ?? null,
       steps: source.scenario.steps.length,
       path: source.path ?? null,
-      baseUrl: options.baseUrl ?? runtime.config.project.baseUrl ?? null,
+      baseUrl: baseUrl ?? null,
       browser: options.engine ?? runtime.config.browser.engine,
     }));
     if (options.json) {
@@ -239,7 +325,15 @@ export async function testRun(target: string | undefined, options: TestRunOption
     run = await runtime.engine.runner.run(
       sources.map((source) => source.scenario),
       {
-        baseUrl: options.baseUrl ?? runtime.config.project.baseUrl,
+        baseUrl,
+        parallel:
+          options.parallel === "auto"
+            ? availableParallelism()
+            : options.parallel !== undefined
+              ? Number(options.parallel)
+              : undefined,
+        slowMo: options.slowMo !== undefined ? Number(options.slowMo) : undefined,
+        runGroupId: options.runGroupId,
         retries: options.retries !== undefined ? Number(options.retries) : undefined,
         retryDelay: runtime.config.execution.retryDelay,
         timeout: runtime.config.execution.timeout,
@@ -284,8 +378,82 @@ export async function testRun(target: string | undefined, options: TestRunOption
     await runtime.browser.shutdownAll().catch(() => undefined);
   }
 
-  if (run.status === "failed") process.exitCode = 1;
+  if (run.status === "failed") {
+    const failedTests = run.executions.filter((execution) => execution.status === "failed");
+    const allQuarantined =
+      !options.onlyQuarantined &&
+      failedTests.length > 0 &&
+      failedTests.every((execution) => quarantined.has(execution.scenario.id));
+    if (allQuarantined) {
+      console.log(pc.yellow("\n  All failures belong to quarantined tests; the exit code stays 0."));
+    } else {
+      process.exitCode = 1;
+    }
+  }
   if (run.status === "cancelled") process.exitCode = 130;
+}
+
+/** Re-execute only the failed or cancelled cases of a previous run. */
+export async function rerunCommand(runId: string, options: TestRunOptions): Promise<void> {
+  const runtime = await buildRuntime({ json: options.json });
+  const run = await resolveRun(runtime, runId);
+  const failed = run.executions.filter(
+    (execution) => execution.status === "failed" || execution.status === "cancelled",
+  );
+
+  if (failed.length === 0) {
+    console.log(pc.green("✔") + ` Run ${run.id} has no failed or cancelled cases to rerun.`);
+    return;
+  }
+  if (options.dryRun) {
+    const preview = failed.map((execution) => ({
+      id: execution.scenario.id,
+      name: execution.scenario.name,
+      previousStatus: execution.status,
+    }));
+    if (options.json) {
+      printJson({ runId: run.id, baseUrl: run.baseUrl ?? null, cases: preview });
+      return;
+    }
+    header(`Rerun preview for ${run.id}`);
+    table(["ID", "Name", "Previous"], preview.map((entry) => [entry.id, entry.name, entry.previousStatus]));
+    hint("No browser was launched; re-run without --dry-run to execute these cases.");
+    return;
+  }
+
+  hint(`Rerunning ${failed.length} failed/errored case(s) from ${run.id}`);
+  const rerun = await runtime.engine.runner.run(
+    failed.map((execution) => execution.scenario),
+    {
+      baseUrl: run.baseUrl,
+      retries: options.retries !== undefined ? Number(options.retries) : undefined,
+      retryDelay: runtime.config.execution.retryDelay,
+      headed: options.headed,
+      engine: options.engine as "chromium" | "firefox" | "webkit" | undefined,
+      label: `rerun:${run.id}`,
+      onProgress: progressPrinter(options),
+    },
+  );
+
+  if (options.json) {
+    printJson({ original: run.id, rerun });
+  } else {
+    section("Rerun results");
+    table(
+      ["Test", "Status", "Steps", "Duration"],
+      rerun.executions.map((execution) => [
+        execution.scenario.name,
+        statusLabel(execution.status),
+        `${execution.steps.filter((step) => step.status === "passed").length}/${execution.steps.length}`,
+        formatDuration(execution.durationMs),
+      ]),
+    );
+    console.log(
+      `\n  ${pc.bold("Total")} ${rerun.summary.total}   ${pc.green("passed")} ${rerun.summary.passed}   ${pc.red("failed")} ${rerun.summary.failed}`,
+    );
+  }
+  if (rerun.status === "failed") process.exitCode = 1;
+  if (rerun.status === "cancelled") process.exitCode = 130;
 }
 
 export async function testList(options: { suite?: string; json?: boolean }): Promise<void> {
@@ -366,8 +534,25 @@ export function registerTest(program: Command): void {
     .option("--wait-on <url>", "wait until this URL responds before running")
     .option("--wait-on-timeout <seconds>", "timeout for --wait-on (default 60)")
     .option("--changed [base]", "only run tests related to the git diff against base")
+    .option("--parallel <n>", "number of tests to run concurrently (or 'auto')")
+    .option("--slow-mo <ms>", "delay between browser steps in milliseconds")
+    .option("--run-group-id <uuid>", "attach this run to a caller-chosen run group")
+    .option("--skip-quarantined", "do not run quarantined tests")
+    .option("--only-quarantined", "run only quarantined tests and let them affect the exit code")
+    .option("--env <name>", "use a configured environment (base URL + variables)")
+    .option("--from-snapshot <dir>", "replay a snapshot created by `fhraqa snapshot`")
     .option("--json", "machine-readable output")
     .action(testRun);
+
+  program
+    .command("rerun <run-id>")
+    .description("Re-execute only the failed or cancelled cases of a run")
+    .option("--dry-run", "print the cases that would rerun without launching a browser")
+    .option("--retries <n>", "override retry count")
+    .option("--headed", "show the browser window")
+    .option("--engine <engine>", "override browser engine")
+    .option("--json", "machine-readable output")
+    .action(rerunCommand);
 
   test
     .command("list")
