@@ -1,0 +1,20 @@
+id: t-smoke
+name: t smoke check
+description: Verify the application serves a usable home page
+version: "1.0.0"
+suite: smoke
+tags:
+  - smoke
+  - onboarding
+
+steps:
+  - action: navigate
+    target: ${FHRAQA_BASE_URL}
+
+  - action: note
+    note: Replace this with your own navigation target or environment URL
+
+assertions:
+  - type: title
+    expected: ""
+    description: The page should have a non-empty title

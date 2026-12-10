@@ -1,0 +1,44 @@
+name: t
+
+include:
+  - "**/*.test.yaml"
+  - "**/*.module.yaml"
+
+exclude:
+  - "**/node_modules/**"
+
+retries: 1
+parallel: 4
+recordVideo: on-fail
+
+execution:
+  mode: local
+  timeout: 30000
+  isolation: context
+
+environments:
+  - name: development
+    baseUrl: http://localhost:1
+    envVariables:
+      TEST_USERNAME: ${TEST_USERNAME}
+      TEST_PASSWORD: ${TEST_PASSWORD}
+
+browser:
+  defaultBrowserType: chromium
+  headless: true
+  smartWaitingTimeoutMs: 5000
+  pageLoadTimeoutMs: 30000
+
+ai:
+  provider: custom
+  model: fhraqa-local-1
+  memory: true
+  failureRecovery: true
+  classification: true
+  agents:
+    locator: enabled
+    assertion: enabled
+    visualAssertion: enabled
+    exploration: enabled
+    failureInvestigation: enabled
+    recovery: enabled
