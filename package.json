@@ -1,10 +1,30 @@
 {
   "name": "@fhraqa/cli",
   "version": "0.2.0",
-  "private": true,
   "description": "fhraqa — an AI-native browser testing CLI, runtime and agent platform",
   "type": "module",
   "packageManager": "pnpm@12.28.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aldifhr/fhraqa-cli.git"
+  },
+  "homepage": "https://github.com/aldifhr/fhraqa-cli#readme",
+  "bugs": {
+    "url": "https://github.com/aldifhr/fhraqa-cli/issues"
+  },
+  "keywords": [
+    "browser-testing",
+    "e2e",
+    "testing",
+    "playwright",
+    "ai",
+    "qa",
+    "cli"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "workspaces": [
     "packages/*"
   ],
@@ -23,6 +43,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "pnpm build && vitest run",
     "test:watch": "vitest",
+    "prepublishOnly": "pnpm build && pnpm exec vitest run",
+    "prepack": "pnpm clean && pnpm build",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "dependencies": {

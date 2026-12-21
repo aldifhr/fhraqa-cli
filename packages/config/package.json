@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "description": "Configuration contract and Zod validation for fhraqa",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aldifhr/fhraqa-cli.git",
+    "directory": "packages/config"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
