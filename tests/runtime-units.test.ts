@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -251,6 +251,36 @@ describe("run persistence", () => {
     expect(JSON.stringify(reloaded)).not.toContain("[Circular]");
     expect(reloaded?.executions[0]?.steps[0]?.step.instruction).toBe("navigate to /");
     expect(readFileSync(join(dir, "run_unit.json"), "utf8")).toContain("navigate to /");
+  });
+
+  it("ignores progress files when resolving runs and deletes them with the run", async () => {
+    const dir = tempDir();
+    const store = new FileRunStore(dir);
+    const run = {
+      id: "run_progress",
+      status: "passed",
+      mode: "single",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      summary: { total: 1, passed: 1, failed: 0, skipped: 0, durationMs: 1 },
+      artifacts: [],
+      executions: [],
+    } as unknown as RunRecord;
+
+    await store.save(run);
+    writeFileSync(
+      join(dir, "run_progress.progress.json"),
+      JSON.stringify({ runId: "run_progress", status: "running", completed: 0, total: 1 }),
+    );
+
+    // A progress file must never shadow the real run record for a prefix.
+    expect(await store.resolveId("run_progress")).toBe("run_progress");
+    expect((await store.get("run_progress"))?.id).toBe("run_progress");
+
+    expect(await store.delete("run_progress")).toBe(true);
+    expect(existsSync(join(dir, "run_progress.json"))).toBe(false);
+    expect(existsSync(join(dir, "run_progress.progress.json"))).toBe(false);
+    expect(await store.get("run_progress")).toBeNull();
   });
 });
 

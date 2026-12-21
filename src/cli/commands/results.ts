@@ -2,8 +2,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
 import type { RunRecord, RunStatus } from "../../engine/types.js";
-import { AuthError, FhraqaError, NotFoundError, toErrorMessage } from "../../utils/errors.js";
-import { ensureDir, fileSize, listFiles, readJson, writeJson } from "../../utils/fs.js";
+import { FhraqaError, NotFoundError } from "../../utils/errors.js";
+import { ensureDir, listFiles, readJson, writeJson } from "../../utils/fs.js";
 import { newId, nowIso } from "../../utils/id.js";
 import { formatDuration, header, keyValue, printJson, section, statusLabel, table } from "../ui.js";
 import { buildRuntime, resolveRun } from "../context.js";
@@ -96,128 +96,22 @@ export async function resultsCommand(options: {
   }
 }
 
-export async function resultsUploadCommand(options: {
-  id?: string;
-  all?: boolean;
-  json?: boolean;
-}): Promise<void> {
-  const runtime = await buildRuntime({ json: options.json });
-
-  // The cloud client caches stored credentials lazily; prime it before the guard.
-  await runtime.cloud.getCredentials();
-  if (!runtime.cloud.isAuthenticated()) {
-    throw new AuthError("Not authenticated. Sign in before uploading results.", "Run `fhraqa login` first.");
-  }
-
-  let runs: RunRecord[];
-  if (options.id) {
-    runs = [await resolveRun(runtime, options.id)];
-  } else if (options.all) {
-    runs = await runtime.engine.store.list();
-  } else {
-    throw new FhraqaError("Select results to upload with --id <run-id> or --all.", {
-      code: "INVALID_ARGUMENT",
-      hint: "Run `fhraqa results` to find a run id.",
-    });
-  }
-  if (runs.length === 0) {
-    throw new NotFoundError("No persisted runs to upload", "Run `fhraqa test run` first.");
-  }
-
-  const uploaded: Array<{
-    id: string;
-    status: string;
-    artifactsUploaded: number;
-    artifactsTotal: number;
-    bytes: number;
-    errors: string[];
-  }> = [];
-  const failed: Array<{ id: string; error: string }> = [];
-
-  for (const run of runs) {
-    try {
-      await runtime.cloud.pushRun(run);
-      const errors: string[] = [];
-      let bytes = 0;
-      for (const artifact of run.artifacts) {
-        bytes += fileSize(artifact);
-        try {
-          await runtime.cloud.uploadArtifact(run.id, artifact, { runId: run.id });
-        } catch (error) {
-          errors.push(`${artifact}: ${toErrorMessage(error)}`);
-        }
-      }
-      uploaded.push({
-        id: run.id,
-        status: run.status,
-        artifactsUploaded: run.artifacts.length - errors.length,
-        artifactsTotal: run.artifacts.length,
-        bytes,
-        errors,
-      });
-    } catch (error) {
-      failed.push({ id: run.id, error: toErrorMessage(error) });
-    }
-  }
-
-  if (uploaded.length === 0) {
-    throw new FhraqaError(
-      `No runs were uploaded. ${failed.map((entry) => `${entry.id}: ${entry.error}`).join("; ")}`.trim(),
-      { code: "UPLOAD_FAILED", hint: "Check the cloud endpoint and your credentials." },
-    );
-  }
-
-  const summary = {
-    endpoint: runtime.cloud.endpoint,
-    runsUploaded: uploaded.length,
-    runsFailed: failed.length,
-    artifactsUploaded: uploaded.reduce((sum, entry) => sum + entry.artifactsUploaded, 0),
-    artifactsFailed: uploaded.reduce((sum, entry) => sum + entry.errors.length, 0),
-    bytes: uploaded.reduce((sum, entry) => sum + entry.bytes, 0),
-  };
-
-  if (options.json) {
-    printJson({ summary, uploaded, failed });
-    return;
-  }
-
-  header("Upload results");
-  keyValue([
-    ["endpoint", summary.endpoint],
-    ["runs uploaded", summary.runsUploaded],
-    ["runs failed", summary.runsFailed],
-    ["artifacts uploaded", summary.artifactsUploaded],
-    ["artifacts failed", summary.artifactsFailed],
-    ["bytes described", summary.bytes],
-  ]);
-  section("Runs");
-  table(
-    ["Run ID", "Status", "Artifacts", "Bytes", "Result"],
-    uploaded.map((entry) => [
-      entry.id,
-      statusLabel(entry.status),
-      `${entry.artifactsUploaded}/${entry.artifactsTotal}`,
-      entry.bytes,
-      entry.errors.length === 0 ? pc.green("uploaded") : pc.yellow("partial"),
-    ]),
-  );
-  for (const entry of uploaded) {
-    for (const error of entry.errors) console.log(pc.yellow(`  ! ${error}`));
-  }
-  for (const entry of failed) console.log(pc.red(`  ✗ ${entry.id}: ${entry.error}`));
-}
-
 export async function resultsMergeCommand(options: {
-  files?: string[];
+  file?: string[];
   output?: string;
   json?: boolean;
 }): Promise<void> {
   const runtime = await buildRuntime({ json: options.json });
 
-  const paths = options.files?.length
-    ? options.files.map((file) => resolvePath(runtime.paths.root, file))
+  const paths = options.file?.length
+    ? options.file.map((file) => resolvePath(runtime.paths.root, file))
     : listFiles(runtime.engine.store.dir)
-        .filter((file) => file.toLowerCase().endsWith(".json") && basename(file) !== "index.json")
+        .filter(
+          (file) =>
+            file.toLowerCase().endsWith(".json") &&
+            basename(file) !== "index.json" &&
+            !file.toLowerCase().endsWith(".progress.json"),
+        )
         .sort();
   if (paths.length === 0) {
     throw new NotFoundError("Run JSON files to merge", "Run `fhraqa test run` first, or pass --file <path>.");
@@ -545,19 +439,11 @@ export async function resultsCompareCommand(
 export function registerResults(program: Command): void {
   const results = program
     .command("results")
-    .description("Inspect, upload and merge persisted execution results")
+    .description("Inspect and merge persisted execution results")
     .option("-n, --limit <n>", "maximum number of runs to display")
     .option("--status <status>", "filter by run status")
     .option("--json", "machine-readable output")
     .action(resultsCommand);
-
-  results
-    .command("upload")
-    .description("Upload persisted runs and their artifacts to fhraqa cloud")
-    .option("--id <run-id>", "upload a single run (id prefix is accepted)")
-    .option("--all", "upload every persisted run")
-    .option("--json", "machine-readable output")
-    .action(resultsUploadCommand);
 
   results
     .command("merge")

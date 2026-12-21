@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,16 @@ function run(args: string[], cwd: string): string {
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 60_000,
   });
+}
+
+function runResult(args: string[], cwd: string): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(process.execPath, [CLI, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, FHRAQA_QUIET: "1" },
+    timeout: 60_000,
+  });
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
 function project(): string {
@@ -94,6 +104,72 @@ describe("fhraqa CLI", () => {
         },
       );
       expect(response).toContain("fhraqa_list_tests");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("merges an explicit --file and never parses progress files as runs", () => {
+    const dir = project();
+    try {
+      const fakeRun = {
+        id: "run_regression",
+        status: "passed",
+        mode: "single",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        summary: { total: 1, passed: 1, failed: 0, skipped: 0, durationMs: 1 },
+        artifacts: [],
+        executions: [],
+      };
+      writeFileSync(join(dir, "fake-run.json"), JSON.stringify(fakeRun));
+      writeFileSync(
+        join(dir, ".fhraqa", "runs", "run_regression.progress.json"),
+        JSON.stringify({ runId: "run_regression", step: 1 }),
+      );
+
+      const merged = JSON.parse(run(["results", "merge", "--file", "fake-run.json", "--json"], dir));
+      expect(merged.id).toMatch(/^merged_/);
+      expect(merged.summary.total).toBe(1);
+      expect(merged.sources[0]).toContain("fake-run.json");
+
+      // Without --file the store is listed, and *.progress.json must be skipped.
+      const defaultMerged = JSON.parse(run(["results", "merge", "--json"], dir));
+      expect(defaultMerged.id).toMatch(/^merged_/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exits non-zero for a failed run even with --json", (ctx) => {
+    const dir = project();
+    try {
+      const browsers = JSON.parse(run(["browser", "list", "--json"], dir)) as Array<{
+        engine: string;
+        status: string;
+      }>;
+      if (!browsers.some((browser) => browser.engine.includes("chromium") && browser.status === "installed")) {
+        ctx.skip();
+      }
+      writeFileSync(
+        join(dir, "tests", "fhraqa", "regression.test.yaml"),
+        [
+          "id: regression-failing",
+          "name: Regression failing run",
+          "suite: regression",
+          "steps:",
+          "  - action: navigate",
+          "    target: about:blank",
+          "assertions:",
+          "  - type: title",
+          "    expected: definitely-not-the-title",
+          "",
+        ].join("\n"),
+      );
+      const result = runResult(["test", "run", "--suite", "regression", "--json"], dir);
+      expect(result.status).toBe(1);
+      const parsed = JSON.parse(result.stdout) as { status: string };
+      expect(parsed.status).toBe("failed");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

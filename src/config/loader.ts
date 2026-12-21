@@ -126,10 +126,6 @@ function applyEnvOverrides(raw: FhraqaUserConfig, env: NodeJS.ProcessEnv, applie
     next.ai = { ...next.ai, endpoint: env.FHRAQA_AI_ENDPOINT, provider: "openai-compatible" };
     applied.push("FHRAQA_AI_ENDPOINT");
   }
-  if (env.FHRAQA_CLOUD_ENDPOINT) {
-    next.cloud = { ...next.cloud, endpoint: env.FHRAQA_CLOUD_ENDPOINT };
-    applied.push("FHRAQA_CLOUD_ENDPOINT");
-  }
   return next;
 }
 
@@ -199,10 +195,4 @@ export async function loadConfig(options: LoadConfigOptions = {}): Promise<Loade
 /** Read the API key from the environment only — never from config files. */
 export function getApiKey(config: FhraqaConfig): string | undefined {
   return process.env[config.ai.apiKeyEnv];
-}
-
-/** Mask a secret for display. */
-export function maskSecret(value: string): string {
-  if (value.length <= 8) return "•".repeat(value.length);
-  return `${value.slice(0, 4)}${"•".repeat(Math.max(4, value.length - 8))}${value.slice(-4)}`;
 }

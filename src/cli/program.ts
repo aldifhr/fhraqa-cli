@@ -4,13 +4,11 @@ import { banner } from "./ui.js";
 import { registerInit } from "./commands/init.js";
 import { registerConfig } from "./commands/config.js";
 import { registerDoctor } from "./commands/doctor.js";
-import { registerAuth } from "./commands/auth.js";
 import { registerBrowser } from "./commands/browser.js";
 import { registerExplore } from "./commands/explore.js";
 import { registerTest } from "./commands/test.js";
 import { registerRuns } from "./commands/runs.js";
 import { registerReport } from "./commands/report.js";
-import { registerCloud } from "./commands/cloud.js";
 import { registerList } from "./commands/list.js";
 import { registerLint } from "./commands/lint.js";
 import { registerCheck } from "./commands/check.js";
@@ -63,7 +61,6 @@ export function createProgram(): Command {
   registerInit(program);
   registerConfig(program);
   registerDoctor(program);
-  registerAuth(program);
 
   // Application and editor
   registerApp(program);
@@ -91,8 +88,7 @@ export function createProgram(): Command {
   registerReport(program);
   registerSnapshot(program);
 
-  // Platform and integrations
-  registerCloud(program);
+  // Integrations
   registerMcp(program);
   registerInstallMcp(program);
   registerSkills(program);

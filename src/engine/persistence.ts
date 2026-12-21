@@ -113,6 +113,7 @@ export class FileRunStore implements RunStore {
     const resolved = await this.resolveId(id);
     if (!resolved) return false;
     remove(join(this.dir, `${resolved}.json`));
+    remove(join(this.dir, `${resolved}.progress.json`));
     const remaining = this.readEntries().filter((entry) => entry.id !== resolved);
     writeJson(join(this.dir, INDEX_FILE), remaining);
     return true;
@@ -127,8 +128,14 @@ export class FileRunStore implements RunStore {
   }
 
   private runFiles(): string[] {
-    return listFiles(this.dir)
-      .filter((file) => extname(file).toLowerCase() === ".json" && basename(file) !== INDEX_FILE);
+    return listFiles(this.dir).filter((file) => {
+      const name = basename(file);
+      return (
+        extname(file).toLowerCase() === ".json" &&
+        name !== INDEX_FILE &&
+        !name.endsWith(".progress.json")
+      );
+    });
   }
 
   private readEntries(): IndexEntry[] {

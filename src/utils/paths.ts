@@ -12,7 +12,6 @@ export const CONFIG_FILES = [
 
 export const LOCAL_DIR = ".fhraqa";
 export const HOME_DIR = join(homedir(), ".fhraqa");
-export const CREDENTIALS_FILE = join(HOME_DIR, "credentials.json");
 export const SETTINGS_FILE = join(HOME_DIR, "settings.json");
 
 export interface ProjectPaths {

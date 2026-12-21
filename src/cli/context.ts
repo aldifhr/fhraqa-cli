@@ -6,7 +6,6 @@ import { AIMemory } from "../ai/memory.js";
 import { createConfiguredProvider } from "../ai/providers/registry.js";
 import { BrowserManager } from "../browser/manager.js";
 import type { BrowserLaunchOptions } from "../browser/types.js";
-import { createCloudClient } from "../cloud/index.js";
 import { getApiKey } from "../config/loader.js";
 import { loadYamlConfig } from "../config/yamlLoader.js";
 import { createTestEngine } from "../engine/index.js";
@@ -52,7 +51,6 @@ export async function buildRuntime(options: BuildRuntimeOptions = {}) {
   const agents = createAgentRuntime({ config, provider, memory });
   const sessions = new LocalSessionBridge(browser, { artifactsDir: paths.artifactsDir, config });
   const engine = createTestEngine({ config, paths, browser, ai });
-  const cloud = createCloudClient(config);
 
   return {
     config,
@@ -68,7 +66,6 @@ export async function buildRuntime(options: BuildRuntimeOptions = {}) {
     agents,
     sessions,
     engine,
-    cloud,
   };
 }
 

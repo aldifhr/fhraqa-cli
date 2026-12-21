@@ -73,7 +73,6 @@ export async function configShow(options: { json?: boolean }): Promise<void> {
     ["retries", runtime.config.execution.retries],
     ["parallel", runtime.config.execution.parallel],
     ["AI provider", `${runtime.config.ai.provider} / ${runtime.config.ai.model}`],
-    ["cloud", runtime.config.cloud.endpoint],
     ["artifacts", runtime.paths.artifactsDir],
     ["runs", runtime.paths.runsDir],
     ["tests", runtime.paths.testsDir],

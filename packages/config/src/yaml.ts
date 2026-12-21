@@ -4,7 +4,7 @@ import type { FhraqaConfig, FhraqaUserConfig } from "./index.js";
 /**
  * YAML-first project configuration contract (`fhraqa.config.yaml`).
  * This is a superset mapping onto the resolved runtime configuration so the
- * CLI, the browser UI and cloud workers can all consume one validated shape.
+ * CLI and the browser UI can consume one validated shape.
  */
 
 export const recordVideoSchema = z.enum(["off", "on", "on-fail"]);
@@ -71,12 +71,6 @@ export const yamlConfigSchema = z.object({
         .default({}),
     })
     .default({}),
-  cloud: z
-    .object({
-      endpoint: z.string().url().default("https://cloud.fhraqa.dev"),
-      projectId: z.string().optional(),
-    })
-    .default({}),
   tests: z
     .object({
       dir: z.string().min(1).default("tests/fhraqa"),
@@ -135,7 +129,6 @@ export function toUserConfig(yaml: YamlConfig): FhraqaUserConfig {
         recovery: yaml.ai.agents.recovery,
       },
     },
-    cloud: yaml.cloud,
     tests: {
       dir: yaml.tests.dir,
       pattern:
@@ -201,7 +194,6 @@ export function fromConfig(config: FhraqaConfig): YamlConfigInput {
         recovery: config.ai.agents.recovery,
       },
     },
-    cloud: config.cloud,
     tests: { dir: config.tests.dir },
   };
 }

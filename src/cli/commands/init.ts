@@ -125,7 +125,7 @@ export async function initCommand(options: InitOptions): Promise<void> {
   writeText(join(cwd, "tests", "fhraqa", "smoke.test.yaml"), SAMPLE_TEST(name, url));
   writeText(
     join(cwd, ".env.example"),
-    `# Copy to .env and set only the keys you use.\n# Never commit .env or put these values in fhraqa.config.yaml.\nFHRAQA_BASE_URL=${url}\nTEST_USERNAME=\nTEST_PASSWORD=\nFHRAQA_API_KEY=\nFHRAQA_TOKEN=\nOPENAI_API_KEY=\nANTHROPIC_API_KEY=\nGEMINI_API_KEY=\n`,
+    `# Copy to .env and set only the keys you use.\n# Never commit .env or put these values in fhraqa.config.yaml.\nFHRAQA_BASE_URL=${url}\nTEST_USERNAME=\nTEST_PASSWORD=\nFHRAQA_API_KEY=\nOPENAI_API_KEY=\nANTHROPIC_API_KEY=\nGEMINI_API_KEY=\n`,
   );
   writeText(
     join(cwd, ".fhraqa", "README.md"),
@@ -137,7 +137,6 @@ export async function initCommand(options: InitOptions): Promise<void> {
       "- `memory/` — project-scoped, versioned AI memory (evidence-backed)",
       "- `sessions.json` — descriptors for sessions shared with FhraQA Browser",
       "- `config.override.json` — local-only config overrides written by `fhraqa config set`",
-      "- `imported/` — scenarios pulled by `fhraqa cloud sync`",
       "",
       "This directory is generated and should be git-ignored.",
       "",
@@ -161,7 +160,7 @@ export async function initCommand(options: InitOptions): Promise<void> {
   hint("4. fhraqa test run                — execute the smoke check");
   hint("5. fhraqa app --port 3000         — open the connected visual workspace");
   hint("6. fhraqa ai explore --task \"Explore the app and find bugs\"");
-  hint("Secrets: set FHRAQA_API_KEY / FHRAQA_TOKEN / provider keys in the environment only");
+  hint("Secrets: set FHRAQA_API_KEY / provider keys in the environment only");
 }
 
 export function registerInit(program: Command): void {

@@ -13,8 +13,6 @@ const GROUPS: Record<string, ErrorGroup> = {
   SESSION_ERROR: "run",
   NOT_FOUND: "args",
   INVALID_ARGUMENT: "args",
-  CLOUD_ERROR: "api",
-  UPLOAD_FAILED: "api",
 };
 
 /**

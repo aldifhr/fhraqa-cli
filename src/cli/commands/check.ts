@@ -65,21 +65,6 @@ function secretsCheck(config: FhraqaConfig): CheckResult {
       };
 }
 
-function cloudEndpointCheck(config: FhraqaConfig): CheckResult {
-  try {
-    const url = new URL(config.cloud.endpoint);
-    if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("unsupported protocol");
-    return { name: "Cloud endpoint", status: "pass", message: config.cloud.endpoint };
-  } catch {
-    return {
-      name: "Cloud endpoint",
-      status: "fail",
-      message: `Invalid URL "${config.cloud.endpoint}".`,
-      hint: "Use an http(s) URL for cloud.endpoint.",
-    };
-  }
-}
-
 /** Static project health check: never launches a browser or makes network calls. */
 export async function checkCommand(options: { json?: boolean }): Promise<void> {
   const checks: CheckResult[] = [];
@@ -123,7 +108,6 @@ export async function checkCommand(options: { json?: boolean }): Promise<void> {
 
   if (config) {
     checks.push(secretsCheck(config));
-    checks.push(cloudEndpointCheck(config));
   }
 
   const ok = !checks.some((check) => check.status === "fail");

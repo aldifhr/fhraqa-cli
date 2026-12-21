@@ -83,14 +83,6 @@ export const aiConfigSchema = z
   })
   .default({});
 
-export const cloudConfigSchema = z
-  .object({
-    endpoint: z.string().url().default("https://cloud.fhraqa.dev"),
-    projectId: z.string().optional(),
-    organization: z.string().optional(),
-  })
-  .default({});
-
 export const artifactsConfigSchema = z
   .object({
     dir: z.string().min(1).default(".fhraqa/artifacts"),
@@ -123,7 +115,6 @@ export const fhraqaConfigSchema = z.object({
   browser: browserConfigSchema,
   execution: executionConfigSchema,
   ai: aiConfigSchema,
-  cloud: cloudConfigSchema,
   artifacts: artifactsConfigSchema,
   tests: testsConfigSchema,
   environments: z.array(environmentConfigSchema).default([]),

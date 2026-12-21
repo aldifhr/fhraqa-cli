@@ -350,28 +350,28 @@ async function executeTestRun(
   try {
     if (options.json) {
       printJson(run);
-      return;
-    }
-    section("Results");
-    table(
-      ["Test", "Status", "Steps", "Duration", "Attempts"],
-      run.executions.map((execution) => [
-        execution.scenario.name,
-        statusLabel(execution.status),
-        `${execution.steps.filter((s) => s.status === "passed").length}/${execution.steps.length}`,
-        formatDuration(execution.durationMs),
-        execution.attempts,
-      ]),
-    );
-    console.log(
-      `\n  ${pc.bold("Total")} ${run.summary.total}   ${pc.green("passed")} ${run.summary.passed}   ${pc.red("failed")} ${run.summary.failed}   ${pc.yellow("skipped")} ${run.summary.skipped}   ${pc.gray("duration")} ${formatDuration(run.summary.durationMs)}`,
-    );
-    console.log(`  ${pc.gray("run")} ${run.id}   ${pc.gray("report")} fhraqa report ${run.id}`);
-    if (run.executions.some((execution) => execution.error)) {
-      section("Failure analysis");
-      for (const execution of run.executions.filter((item) => item.investigation)) {
-        console.log(`  ${pc.red(execution.scenario.name)}: ${execution.investigation!.summary}`);
-        for (const cause of execution.investigation!.likelyCauses.slice(0, 3)) bullet(cause);
+    } else {
+      section("Results");
+      table(
+        ["Test", "Status", "Steps", "Duration", "Attempts"],
+        run.executions.map((execution) => [
+          execution.scenario.name,
+          statusLabel(execution.status),
+          `${execution.steps.filter((s) => s.status === "passed").length}/${execution.steps.length}`,
+          formatDuration(execution.durationMs),
+          execution.attempts,
+        ]),
+      );
+      console.log(
+        `\n  ${pc.bold("Total")} ${run.summary.total}   ${pc.green("passed")} ${run.summary.passed}   ${pc.red("failed")} ${run.summary.failed}   ${pc.yellow("skipped")} ${run.summary.skipped}   ${pc.gray("duration")} ${formatDuration(run.summary.durationMs)}`,
+      );
+      console.log(`  ${pc.gray("run")} ${run.id}   ${pc.gray("report")} fhraqa report ${run.id}`);
+      if (run.executions.some((execution) => execution.error)) {
+        section("Failure analysis");
+        for (const execution of run.executions.filter((item) => item.investigation)) {
+          console.log(`  ${pc.red(execution.scenario.name)}: ${execution.investigation!.summary}`);
+          for (const cause of execution.investigation!.likelyCauses.slice(0, 3)) bullet(cause);
+        }
       }
     }
   } finally {
@@ -385,7 +385,7 @@ async function executeTestRun(
       failedTests.length > 0 &&
       failedTests.every((execution) => quarantined.has(execution.scenario.id));
     if (allQuarantined) {
-      console.log(pc.yellow("\n  All failures belong to quarantined tests; the exit code stays 0."));
+      if (!options.json) console.log(pc.yellow("\n  All failures belong to quarantined tests; the exit code stays 0."));
     } else {
       process.exitCode = 1;
     }

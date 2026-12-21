@@ -65,14 +65,6 @@ export async function doctorCommand(options: DoctorOptions): Promise<void> {
     message: `${provider.name} / ${provider.model}${apiKey ? " (key from environment)" : " (offline heuristics)"}`,
   });
 
-  const credentials = await runtime.cloud.getCredentials().catch(() => null);
-  checks.push({
-    name: "Cloud credentials",
-    status: credentials ? "pass" : "warn",
-    message: credentials ? `Authenticated as ${credentials.account ?? "unknown"}` : "Not signed in",
-    hint: credentials ? undefined : "Run `fhraqa login` to connect to the platform",
-  });
-
   checks.push({
     name: "Artifact directory",
     status: pathExists(runtime.paths.artifactsDir) ? "pass" : "warn",

@@ -22,15 +22,15 @@ After installation, replace `node dist/index.js` with `fhraqa`.
 
 | Group | Commands |
 | --- | --- |
-| Project | `init`, `config`, `config set`, `config unset`, `config migrate`, `doctor`, `login`, `logout`, `whoami` |
+| Project | `init`, `config`, `config set`, `config unset`, `config migrate`, `doctor` |
 | App & editor | `app [--port]`, `session list/create/show/action/takeover/pause/resume/close` |
 | Test management | `list`, `lint`, `check`, `test create`, `test run`, `test list`, `test show` |
 | Browser | `browser install [engine]`, `browser list`, `browser doctor` |
 | AI | `ai generate`, `ai select`, `ai analyze`, `ai repair`, `ai explore`, `explore` |
-| Results | `results`, `results upload`, `results merge`, `results check`, `results view`, `runs list/show/cancel/delete`, `report <run-id>` |
+| Results | `results`, `results merge`, `results check`, `results view`, `runs list/show/cancel/delete`, `report <run-id>` |
 | Quality gates | `quarantine [list]`, `quarantine add/remove`, `memory [list/show/accept/reject/forget/outcome]` |
 | Snapshots | `snapshot [--output]` |
-| Platform | `cloud status`, `cloud sync`, `cloud connect`, `mcp`, `install-mcp` |
+| Integrations | `mcp`, `install-mcp` |
 
 Global flags: `-c, --config <path>`, `-y, --yes`, `-v, --verbose`, `-q, --quiet`. Most commands support `--json`. `--headed` shows the browser on `explore`/`test run`.
 
@@ -73,7 +73,6 @@ src/
   agents/                  specialized, versioned agents + explicit orchestrator
   engine/                  discovery, execution, retries, cancellation, persistence
   session/                 shared CLI ↔ Browser sessions, HTTP + WebSocket protocol
-  cloud/                   auth, API client, sync, local worker
   runtime/                 dependency-injection context
   utils/                   filesystem, ids, errors, logging, paths
 ```
@@ -165,7 +164,7 @@ ai:
 ```
 
 - `${ENV_VAR}` placeholders are interpolated at load time.
-- Environment overrides: `FHRAQA_BASE_URL`, `FHRAQA_HEADLESS`, `FHRAQA_BROWSER`, `FHRAQA_TIMEOUT`, `FHRAQA_RETRIES`, `FHRAQA_AI_MODEL`, `FHRAQA_AI_ENDPOINT`, `FHRAQA_CLOUD_ENDPOINT`.
+- Environment overrides: `FHRAQA_BASE_URL`, `FHRAQA_HEADLESS`, `FHRAQA_BROWSER`, `FHRAQA_TIMEOUT`, `FHRAQA_RETRIES`, `FHRAQA_AI_MODEL`, `FHRAQA_AI_ENDPOINT`.
 - `fhraqa config set <path> <value>` writes local-only overrides to `.fhraqa/config.override.json`.
 - A legacy `fhraqa.config.ts` is still accepted; `fhraqa config migrate` converts it to YAML.
 - **Secrets are never stored in configuration.** Only environment variable names appear in config files and snapshots.
@@ -228,26 +227,8 @@ Additional step and assertion capabilities:
 - Run records: `.fhraqa/runs/<run-id>.json` (`results`, `runs show`).
 - Artifacts: `.fhraqa/artifacts/` (screenshots, videos, traces, logs).
 - Reports: `fhraqa report <run-id> --format terminal|json|markdown|html [--output path]`.
-- Merge/upload: `fhraqa results merge`, `fhraqa results upload`.
+- Merge: `fhraqa results merge`.
 - Snapshots: `fhraqa snapshot` writes a reproducible, hashed manifest with sanitized config and definitions, and **never** includes secrets.
-
-## Cloud contract
-
-`FHRAQA_CLOUD_ENDPOINT` (default `https://cloud.fhraqa.dev`):
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| POST | `/api/v1/auth/verify` | verify bearer token |
-| GET | `/api/v1/me` | account info |
-| GET | `/api/v1/projects` | list projects |
-| POST | `/api/v1/scenarios/sync` | push scenarios |
-| GET | `/api/v1/scenarios` | pull scenarios |
-| POST | `/api/v1/runs` | push a run record |
-| GET | `/api/v1/runs/requests` | poll queued remote jobs |
-| PATCH | `/api/v1/jobs/:id` | update job status |
-| POST | `/api/v1/runs/:id/artifacts` | upload artifact metadata |
-
-`fhraqa cloud connect` runs a local worker that polls queued jobs, executes them with the same engine as `test run`, reports status and uploads artifacts. The runtime stays independent of the deployment environment: local execution runs the browser on the user's machine, cloud execution submits the same job structure to remote workers.
 
 ## Development
 
